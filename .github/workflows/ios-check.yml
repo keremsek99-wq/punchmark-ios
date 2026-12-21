@@ -38,28 +38,39 @@ jobs:
         run: |
           import json
           import os
+          import time
           import subprocess
           from pathlib import Path
 
           app = os.environ["APP"]
           project = ["-project", f"{app}.xcodeproj", "-scheme", app]
-          destinations = subprocess.check_output(
-              ["xcodebuild", *project, "-showdestinations"], text=True
-          ).split("Ineligible destinations", 1)[0]
-          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"])
+          def os_version(value):
+              return tuple(int(n) for n in value.replace("-", ".").split(".") if n.isdigit())[:2]
+
+          sdk = os_version(subprocess.check_output(
+              ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
+          ).strip())
           candidates = []
-          for runtime, devices in json.loads(raw)["devices"].items():
-              if ".iOS-" not in runtime:
-                  continue
-              version = tuple(int(v) for v in runtime.split(".iOS-")[-1].split("-") if v.isdigit())
-              for device in devices:
-                  if (version >= (17,) and device["name"].startswith("iPhone")
-                          and device.get("isAvailable", True) and device["udid"] in destinations):
-                      candidates.append((version, device["state"] == "Booted", device["name"], device["udid"]))
+          # CoreSimulator may register devices after Xcode first lists destinations.
+          for attempt in range(6):
+              raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"])
+              for runtime, devices in json.loads(raw)["devices"].items():
+                  if ".iOS-" not in runtime:
+                      continue
+                  version = os_version(runtime.split(".iOS-")[-1])
+                  for device in devices:
+                      if ((17,) <= version <= sdk and device["name"].startswith("iPhone")
+                              and device.get("isAvailable", True)):
+                          candidates.append((version, device["state"] == "Booted", device["name"], device["udid"]))
+              if candidates:
+                  break
+              time.sleep(5)
           if not candidates:
-              print(destinations)
-              raise SystemExit("No supported iPhone simulator with iOS 17 or newer.")
-          version, _, model, udid = max(candidates)
+              subprocess.run(["xcrun", "simctl", "list", "runtimes"])
+              raise SystemExit(f"No available iPhone simulator compatible with SDK {sdk}.")
+          version, booted, model, udid = max(candidates)
+          if not booted:
+              subprocess.run(["xcrun", "simctl", "boot", udid], check=False)
           print(f"Testing {app} on {model} with iOS {'.'.join(map(str, version))}", flush=True)
           temp = Path(os.environ["RUNNER_TEMP"])
           bundle = temp / f"{app}.xcresult"
