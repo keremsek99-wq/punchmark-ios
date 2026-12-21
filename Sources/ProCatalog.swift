@@ -8,6 +8,7 @@ enum ProCatalog {
     static let headline = "Send one crew its list."
     static let lead = "Group open work by trade and deadline before your next site walk."
     static let points = ["Pick a trade and a time window.","See overdue work first.","Review the text before sharing."]
+    static let nextStep = "Open a project and choose Trade briefs from the project menu."
     static let free = "Projects, site photos, rechecks, PDF, Excel and CSV reports."
     static let data = "Project records and photos are stored on this device. Camera and on-device dictation are optional. Reports can contain names, photos and signatures. Review the selected items before sharing."
     static let spanishPoints = ["Group open items by assigned trade.", "Focus on overdue work or the coming week.", "Check the text before sharing it with one crew."]

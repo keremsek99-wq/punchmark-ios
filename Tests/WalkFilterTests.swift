@@ -4,6 +4,72 @@ import XCTest
 
 final class WalkFilterTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
+    func testFollowUpGroupsAreExclusiveAndUseLocalMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 10800)!
+        let today = calendar.startOfDay(for: date)
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: today))
+        var site = Site(name: "South")
+        try site.put(Finding(title: "Seal", location: "Hall", priority: .urgent, dueDate: today.addingTimeInterval(-1)))
+        try site.put(Finding(title: "Paint", location: "Lobby", priority: .urgent, dueDate: today))
+        try site.put(Finding(title: "Trim", location: "Lobby", status: .underway, dueDate: tomorrow.addingTimeInterval(-1)))
+        try site.put(Finding(title: "Stairs", location: "North", dueDate: tomorrow))
+        try site.put(Finding(title: "Tile", location: "North"))
+        try site.put(Finding(title: "Gutter", location: "West", status: .closed, priority: .urgent, dueDate: today))
+        let groups = FollowUpItem.sections(in: [site, try Site.sample()], now: today, calendar: calendar)
+        XCTAssertEqual(groups[.late]?.map { $0.item.number }, [1])
+        XCTAssertEqual(groups[.urgent]?.map { $0.item.number }, [2])
+        XCTAssertEqual(groups[.today]?.map { $0.item.number }, [3])
+        XCTAssertEqual(groups[.upcoming]?.map { $0.item.number }, [4, 5])
+        let next = FollowUpItem.sections(in: [site], now: tomorrow, calendar: calendar)
+        XCTAssertEqual(next[.late]?.map { $0.item.number }, [1, 2, 3])
+        XCTAssertEqual(next[.today]?.first?.item.number, 4)
+    }
+
+    func testFollowUpSearchPreservesProjectWhenNumbersRepeat() throws {
+        var a = Site(name: "Tower A")
+        var b = Site(name: "Tower B")
+        try a.put(Finding(title: "Trim", location: "Hallway", assignee: "Joiner"))
+        try b.put(Finding(title: "Trim", location: "Lobby", assignee: "Painter"))
+        func hits(_ term: String) -> [UUID] {
+            FollowUpItem.sections(in: [b, a], search: term, now: date)[.upcoming]?.map(\.siteID) ?? []
+        }
+        XCTAssertEqual(hits(" #001 "), [a.id, b.id])
+        XCTAssertEqual(hits("tower B"), [b.id])
+        XCTAssertEqual(hits("JOINER"), [a.id])
+        XCTAssertEqual(hits("lobby"), [b.id])
+        XCTAssertTrue(hits("Roof").isEmpty)
+    }
+
+    @MainActor
+    func testFollowUpCloseOnlyRemovesTheSelectedFindingFromQueue() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = PunchLedger(directory: root)
+        let photo = UUID()
+        var a = Site(name: "A")
+        var b = Site(name: "B")
+        try a.put(Finding(title: "Repair", location: "Hall", notes: "Keep", before: [photo]))
+        try b.put(Finding(title: "Repair", location: "Hall"))
+        try ledger.save(a, photos: [photo: Data([4, 2])])
+        try ledger.save(b)
+        let selected = try XCTUnwrap(FollowUpItem.sections(in: ledger.sites)[.upcoming]?.first)
+        XCTAssertEqual(selected.siteID, a.id)
+        var edited = selected.item
+        edited.status = .closed
+        edited.response = "Fixed"
+        _ = try ledger.record(edited, original: selected.item, siteID: selected.siteID)
+        let after = PunchLedger(directory: root)
+        let remaining = FollowUpItem.sections(in: after.sites)
+        XCTAssertEqual(remaining[.upcoming]?.map(\.siteID), [b.id])
+        XCTAssertEqual(after.site(b.id), b)
+        let saved = try XCTUnwrap(after.site(a.id)?.findings.first)
+        XCTAssertEqual(saved.events.map(\.status), [.open, .closed])
+        XCTAssertEqual(saved.response, "Fixed")
+        XCTAssertEqual(saved.notes, "Keep")
+        XCTAssertEqual(try Data(contentsOf: after.file(photo)), Data([4, 2]))
+    }
+
     func testRecheckIgnoresUnchangedRecord() throws {
         var site = Site(name: "A")
         try site.put(Finding(title: "Plaster", location: "H"), now: date)

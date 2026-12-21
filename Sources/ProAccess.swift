@@ -16,6 +16,17 @@ struct ProRights {
     private(set) var unlocked = false
     private(set) var checked = false
     private(set) var generation = 0
+    private(set) var awaitingApproval = false
+
+    // A pending request carries no entitlement. StoreKit can deliver approval
+    // while this sheet is offscreen. An empty snapshot is not a rejection.
+    mutating func markPending() {
+        if checked && !unlocked { awaitingApproval = true }
+    }
+
+    mutating func acknowledgeDecline() {
+        awaitingApproval = false
+    }
 
     mutating func beginRefresh() -> Int {
         generation += 1
@@ -29,6 +40,7 @@ struct ProRights {
     mutating func complete(_ snapshot: [Receipt], request: Int) {
         guard request == generation else { return }
         unlocked = snapshot.contains { accepts($0) && !$0.revoked }
+        if unlocked { awaitingApproval = false }
         checked = true
     }
 
@@ -37,22 +49,49 @@ struct ProRights {
         guard let receipt, accepts(receipt) else { return false }
         generation += 1
         checked = true
+        awaitingApproval = false
         unlocked = !receipt.revoked
         return true
     }
 
-    var allowsPurchase: Bool { checked && !unlocked }
+    var allowsPurchase: Bool { checked && !unlocked && !awaitingApproval }
+}
+
+/// An in-memory pause after an offer or transaction, including cancellation.
+/// Never uses the price, purchase result or user feedback to decide whom to ask.
+struct ReviewQuietTime {
+    private(set) var lastOffer: Date?
+
+    mutating func pause(at time: Date) {
+        lastOffer = time
+    }
+
+    func allowsReview(at time: Date, pending: Bool) -> Bool {
+        guard !pending else { return false }
+        guard let lastOffer else { return true }
+        return time.timeIntervalSince(lastOffer) >= 15 * 60
+    }
 }
 
 @MainActor
 final class ProAccess: ObservableObject {
     enum Action { case idle, loading, buying, restoring }
-    enum Notice { case noPrice, unverified, pending, unavailable, noPurchase, cancelled, restored, revoked }
+    enum Notice { case noPrice, unverified, unavailable, noPurchase, cancelled, restored, revoked }
     @Published private(set) var rights = ProRights(expectedID: ProCatalog.id)
     @Published private(set) var action = Action.idle
     @Published private(set) var notice: Notice?
     @Published private(set) var product: Product?
     private var listener: Task<Void, Never>?
+    private var reviewQuietTime = ReviewQuietTime()
+
+    func pauseReviews() {
+        reviewQuietTime.pause(at: Date())
+        ReviewMilestone.cancel.send(())
+    }
+
+    var canRequestReview: Bool {
+        !busy && reviewQuietTime.allowsReview(at: Date(), pending: rights.awaitingApproval)
+    }
 
     init() {
         listener = Task { [weak self] in
@@ -95,6 +134,7 @@ final class ProAccess: ObservableObject {
         switch result {
         case .verified(let transaction):
             guard rights.consume(Self.receipt(transaction)) else { return }
+            pauseReviews()
             notice = rights.unlocked ? nil : .revoked
             await transaction.finish()
         case .unverified(let transaction, _):
@@ -104,14 +144,14 @@ final class ProAccess: ObservableObject {
 
     var busy: Bool { action != .idle }
     var canBuy: Bool {
-        rights.allowsPurchase && product != nil && !busy && notice != .unverified && notice != .pending
+        rights.allowsPurchase && product != nil && !busy && notice != .unverified
     }
 
     func loadPrice() async {
-        guard !busy, !rights.unlocked else { return }
+        guard !busy, !rights.unlocked, !rights.awaitingApproval else { return }
         action = .loading
         defer { action = .idle }
-        if notice == .noPrice || notice == .unavailable { notice = nil }
+        if notice != .unverified && notice != .revoked { notice = nil }
         do {
             let products = try await Product.products(for: [ProCatalog.id])
             product = products.first { $0.id == ProCatalog.id && $0.type == .nonConsumable }
@@ -124,13 +164,14 @@ final class ProAccess: ObservableObject {
 
     func buy() async {
         guard canBuy, let product else { return }
+        pauseReviews()
         action = .buying
         notice = nil
         defer { action = .idle }
         do {
             switch try await product.purchase() {
             case .success(let result): await deliver(result)
-            case .pending: if !rights.unlocked { notice = .pending }
+            case .pending: rights.markPending()
             case .userCancelled: notice = .cancelled
             @unknown default: notice = .unavailable
             }
@@ -140,6 +181,7 @@ final class ProAccess: ObservableObject {
     // Called only by the explicit restore button. AppStore.sync can show a sign-in prompt.
     func restore() async {
         guard !busy else { return }
+        pauseReviews()
         action = .restoring
         notice = nil
         defer { action = .idle }
@@ -147,12 +189,18 @@ final class ProAccess: ObservableObject {
             try await AppStore.sync()
             await refresh()
             if rights.unlocked { notice = .restored }
-            else if notice == nil { notice = .noPurchase }
+            else if notice == nil && !rights.awaitingApproval { notice = .noPurchase }
         } catch { notice = .unavailable }
     }
 
-    func clearPendingHint() {
-        if notice == .pending { notice = nil }
+    func acknowledgeDecline() async {
+        guard rights.awaitingApproval, !busy else { return }
+        action = .loading
+        await refresh()
+        action = .idle
+        guard !Task.isCancelled, rights.awaitingApproval, !rights.unlocked else { return }
+        rights.acknowledgeDecline()
+        await loadPrice()
     }
 
     func status(_ es: Bool) -> String? {
@@ -162,10 +210,13 @@ final class ProAccess: ObservableObject {
         case .restoring: return es ? "Restaurando compras…" : "Restoring purchases…"
         case .idle: break
         }
+        if rights.awaitingApproval && notice == nil {
+            return es ? "Esperando aprobación. Puedes seguir gratis. Pro se activará al recibir la confirmación." :
+                        "Waiting for approval. Keep using the free tools. Pro will unlock when Apple confirms."
+        }
         switch notice {
         case .noPrice: return es ? "Precio no disponible. Inténtalo otra vez." : "Price unavailable. Try again later."
-        case .unverified: return es ? "No se pudo verificar la compra. Prueba a restaurarla." : "We couldn’t verify this purchase. Try restoring it."
-        case .pending: return es ? "Pendiente de aprobación. Puedes seguir estudiando." : "Awaiting approval. You can keep using the free tools."
+        case .unverified: return es ? "No se pudo verificar la compra." : "This purchase couldn’t be verified."
         case .unavailable: return es ? "No se pudo conectar con Apple. Vuelve a intentarlo." : "Couldn’t complete the request with Apple. Try again."
         case .noPurchase: return es ? "No hay compras para restaurar con esta cuenta." : "No purchase found for this Apple Account."
         case .cancelled: return es ? "Compra cancelada." : "Purchase cancelled."
@@ -292,7 +343,7 @@ private struct ReviewOpportunity: ViewModifier {
                 guard let pending = event, pending.timeIntervalSince(lastActive) > 15 else { return }
                 do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
                 guard !Task.isCancelled, pending == event, phase == .active, !keyboard,
-                      !store.busy, store.notice != .pending,
+                      store.canRequestReview,
                       let scene = UIApplication.shared.connectedScenes
                         .compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
                       let root = scene.keyWindow?.rootViewController, root.presentedViewController == nil,
@@ -370,6 +421,8 @@ private struct ProOffer: View {
     @EnvironmentObject private var store: ProAccess
     let es: Bool
 
+    @State private var confirmingDecline = false
+
     private var benefit: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(es ? "Plan de examen" : ProCatalog.title, systemImage: ProCatalog.symbol)
@@ -417,7 +470,25 @@ private struct ProOffer: View {
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.updatesFrequently)
                 }
             }
-            if let offer = store.product {
+            if store.rights.awaitingApproval {
+                Button(es ? "¿Se rechazó la solicitud?" : "Was the request declined?") {
+                    confirmingDecline = true
+                }
+                .font(.subheadline.weight(.medium)).frame(minHeight: 44).disabled(store.busy)
+                .confirmationDialog(es ? "¿Se rechazó la solicitud anterior?" : "Was your earlier request declined?",
+                                    isPresented: $confirmingDecline, titleVisibility: .visible) {
+                    Button(es ? "Sí, revisar acceso" : "Yes, recheck access") {
+                        Task { await store.acknowledgeDecline() }
+                    }
+                    Button(es ? "Seguir esperando" : "Keep waiting", role: .cancel) {}
+                } message: {
+                    Text(es ? "Volveremos a comprobar tu acceso sin iniciar otra compra." :
+                        "We’ll check for access again. This won’t start another purchase.")
+                }
+            } else if store.notice == .unverified {
+                Label(es ? "Usa Restaurar compras para verificar tu acceso." : "Use Restore purchases to check access.",
+                      systemImage: "arrow.clockwise").font(.footnote.weight(.medium))
+            } else if let offer = store.product {
                 Text(es ? "Compra única · Sin suscripción" : "One-time purchase · No subscription")
                     .font(.footnote.weight(.medium)).padding(.bottom, 3)
                 Button {
@@ -492,9 +563,9 @@ private struct ProOffer: View {
             }
         }
         .tint(ProCatalog.ink).preferredColorScheme(.light)
-        .onAppear { ReviewMilestone.cancel.send(()) }
+        .onAppear { store.pauseReviews() }
         .task { await store.loadPrice() }
-        .onDisappear { store.clearPendingHint() }
+        .onDisappear { store.pauseReviews() }
     }
 }
 
@@ -526,14 +597,23 @@ private struct ProInfoView: View {
             List {
                 Section(ProCatalog.app + " Pro") {
                     Text(es ? "Plan de examen" : ProCatalog.title).font(.headline)
-                    if store.rights.checked {
-                        Text(store.rights.unlocked ? (es ? "Desbloqueado" : "Unlocked") :
-                             (es ? "Compra opcional de pago único" : "Optional one-time purchase"))
+                    if store.rights.unlocked {
+                        Label(es ? "Pro activado" : "Pro unlocked", systemImage: "checkmark.seal.fill")
+                            .font(.headline).foregroundStyle(ProCatalog.ink)
+                        Text(es ? "Abre el Plan de examen en la pantalla de estudio para elegir la fecha." :
+                                ProCatalog.nextStep)
+                            .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    } else if store.rights.checked {
+                        if store.rights.awaitingApproval {
+                            Button(es ? "Ver solicitud" : "View request") { showOffer = true }
+                        } else {
+                            Text(es ? "Compra opcional de pago único" : "Optional one-time purchase")
+                            Button(es ? "Ver el ejemplo de Pro" : "Preview " + ProCatalog.title) { showOffer = true }
+                        }
+                        ProRestore(es: es)
+                    } else {
+                        ProgressView(es ? "Comprobando acceso…" : "Checking access…")
                     }
-                    if store.rights.allowsPurchase {
-                        Button(es ? "Ver el ejemplo de Pro" : "Preview " + ProCatalog.title) { showOffer = true }
-                    }
-                    ProRestore(es: es)
                 }
                 Section(es ? "Privacidad" : "Privacy") {
                     Text(es ? "El progreso, los errores, los marcadores y tu fecha de examen se guardan en este dispositivo. Puedes borrar el progreso desde Inicio." : ProCatalog.data)
@@ -551,6 +631,7 @@ private struct ProInfoView: View {
                 }
             }
         }.preferredColorScheme(.light).tint(ProCatalog.ink)
+        .sensoryFeedback(.success, trigger: store.rights.unlocked) { old, new in !old && new }
         .sheet(isPresented: $showOffer) {
             ProOffer(es: es)
                 .onChange(of: store.rights.unlocked) { _, value in if value { showOffer = false } }

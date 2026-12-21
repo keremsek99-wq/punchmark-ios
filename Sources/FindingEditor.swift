@@ -253,6 +253,9 @@ struct FindingEditor: View {
     @ViewBuilder
     private var revisit: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let site = ledger.site(siteID) {
+                Label(site.name, systemImage: "building.2").font(.subheadline.bold())
+            }
             HStack {
                 Marker(item.status.rawValue).foregroundStyle(Color.signal)
                 Spacer()

@@ -6,6 +6,54 @@ final class ProAccessTests: XCTestCase {
         .init(productID: id, nonConsumable: validType, revoked: revoked)
     }
 
+    func testPendingSurvivesDismissAndEmptyRefreshUntilApproval() {
+        var state = ProRights(expectedID: ProCatalog.id)
+        let first = state.beginRefresh()
+        state.complete([], request: first)
+        state.markPending()
+        let refresh = state.beginRefresh()
+        state.complete([], request: refresh)
+        XCTAssertTrue(state.awaitingApproval)
+        XCTAssertFalse(state.allowsPurchase)
+        XCTAssertFalse(state.unlocked)
+        XCTAssertFalse(state.consume(proof("different.product")))
+        XCTAssertTrue(state.awaitingApproval)
+        XCTAssertTrue(state.consume(proof()))
+        XCTAssertFalse(state.awaitingApproval)
+        XCTAssertTrue(state.unlocked)
+        state.markPending()
+        XCTAssertFalse(state.awaitingApproval)
+    }
+
+    func testDeclineOnlyRestoresTheOptionToBuy() {
+        var state = ProRights(expectedID: ProCatalog.id)
+        let first = state.beginRefresh()
+        state.complete([], request: first)
+        state.markPending()
+        state.acknowledgeDecline()
+        XCTAssertFalse(state.unlocked)
+        XCTAssertTrue(state.allowsPurchase)
+        state.markPending()
+        let second = state.beginRefresh()
+        state.complete([proof()], request: second)
+        XCTAssertTrue(state.unlocked)
+        XCTAssertFalse(state.awaitingApproval)
+        XCTAssertFalse(state.allowsPurchase)
+    }
+
+    func testReviewsPauseForPendingOrdersAndAfterOfferCloses() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var quiet = ReviewQuietTime()
+        XCTAssertTrue(quiet.allowsReview(at: now, pending: false))
+        XCTAssertFalse(quiet.allowsReview(at: now, pending: true))
+        quiet.pause(at: now)
+        XCTAssertFalse(quiet.allowsReview(at: now.addingTimeInterval(899), pending: false))
+        quiet.pause(at: now.addingTimeInterval(60))
+        XCTAssertFalse(quiet.allowsReview(at: now.addingTimeInterval(900), pending: false))
+        XCTAssertTrue(quiet.allowsReview(at: now.addingTimeInterval(960), pending: false))
+        XCTAssertFalse(quiet.allowsReview(at: now.addingTimeInterval(961), pending: true))
+    }
+
     func testNoPricePromptBeforeLocalCheck() {
         var state = ProRights(expectedID: ProCatalog.id)
         XCTAssertFalse(state.allowsPurchase)

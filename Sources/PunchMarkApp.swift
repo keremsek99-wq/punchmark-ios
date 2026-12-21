@@ -6,7 +6,40 @@ import ImageIO
 @main
 @MainActor
 struct PunchMarkApp: App {
-    @StateObject private var ledger = PunchLedger()
+    @StateObject private var ledger = PunchMarkApp.makeLedger()
+
+    private static func makeLedger() -> PunchLedger {
+#if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--preview-return") {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let example = PunchLedger(directory: folder)
+            let now = Date()
+            var pier = Site(name: "West Pier")
+            var loft = Site(name: "Park Lofts")
+            do {
+                for (index, title, room, trade) in [(2, "Repair chipped tile", "Lobby", "Stoneworks"),
+                                                    (1, "Align cabinet doors", "Kitchen", "Joinery"),
+                                                    (3, "Remove paint marks", "East stair", "Finishes")] {
+                    let key = UUID()
+                    let photo = UIImage(named: "Field\(index)-before")?.jpegData(compressionQuality: 0.82)
+                    var item = Finding(title: title, location: room, assignee: trade,
+                                       before: photo == nil ? [] : [key])
+                    item.dueDate = Calendar.current.date(byAdding: .day, value: index == 2 ? -2 : 0, to: now)
+                    if index == 1 {
+                        item.priority = .urgent
+                        try loft.put(item)
+                        try example.save(loft, photos: photo.map { [key: $0] } ?? [:])
+                    } else {
+                        try pier.put(item)
+                        try example.save(pier, photos: photo.map { [key: $0] } ?? [:])
+                    }
+                }
+            } catch { assertionFailure("Could not prepare the simulator preview") }
+            return example
+        }
+#endif
+        return PunchLedger()
+    }
     var body: some Scene {
         WindowGroup {
             ProHost {
@@ -67,6 +100,10 @@ struct SiteList: View {
     @State private var path: [UUID] = []
     @State private var today = Date()
     @State private var search = ""
+    @State private var showFollowUp = false
+#if DEBUG && targetEnvironment(simulator)
+    @State private var previewShown = false
+#endif
 
     private var noProjects: Bool { !store.sites.contains { $0.isDemo != true } }
 
@@ -106,6 +143,15 @@ struct SiteList: View {
                 }
             }
             .navigationDestination(for: UUID.self) { ProjectPage(id: $0) }
+            .navigationDestination(isPresented: $showFollowUp) { FollowUpPage() }
+#if DEBUG && targetEnvironment(simulator)
+            .task {
+                if !previewShown && ProcessInfo.processInfo.arguments.contains("--preview-return") {
+                    previewShown = true
+                    showFollowUp = true
+                }
+            }
+#endif
             .sheet(item: $draft) { site in
                 SiteEditor(draft: site) { search = ""; path.append(site.id) }
             }
@@ -201,7 +247,22 @@ struct SiteList: View {
                 if found.isEmpty {
                     ContentUnavailableView.search(text: search)
                 } else {
-                    Marker("Projects · \(found.count)").foregroundStyle(.secondary)
+                    HStack {
+                        Marker("Projects · \(found.count)").foregroundStyle(.secondary)
+                        Spacer(minLength: 6)
+                        if search.clean.isEmpty {
+                            let count = all.reduce(0) { $0 + $1.site.openCount }
+                            if count > 0 {
+                                Button { showFollowUp = true } label: {
+                                    Label("Follow-up (\(count))", systemImage: "checklist")
+                                        .font(.subheadline.bold())
+                                        .padding(.horizontal, 13).frame(minHeight: 44)
+                                        .background(.white, in: RoundedRectangle(cornerRadius: 13))
+                                }
+                                .accessibilityHint("Review open findings across all projects.")
+                            }
+                        }
+                    }
                     ForEach(found) { row in
                         projectCard(row, featured: row.id == found.first?.id)
                     }
@@ -287,6 +348,61 @@ struct SiteList: View {
             try store.save(site, photos: photos)
             path.append(site.id)
         } catch { trouble = error.localizedDescription }
+    }
+}
+
+private struct FollowUpPage: View {
+    @EnvironmentObject private var ledger: PunchLedger
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var selected: FollowUpItem?
+    @State private var now = Date()
+
+    var body: some View {
+        let sections = FollowUpItem.sections(in: ledger.sites, search: search, now: now)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(FollowUpItem.Group.allCases, id: \.self) { group in
+                    if let rows = sections[group] {
+                        Marker("\(group.rawValue) · \(rows.count)")
+                            .foregroundStyle(group == .late ? Color.red : Color.steel)
+                            .padding(.top, 6).accessibilityAddTraits(.isHeader)
+                        ForEach(rows) { row in
+                            Button { selected = row } label: {
+                                FindingRow(item: row.item, siteName: row.siteName)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Review the repair and add a follow-up photo or note.")
+                        }
+                    }
+                }
+            }.frame(maxWidth: 620).padding()
+        }
+        .overlay {
+            if sections.isEmpty {
+                if search.clean.isEmpty {
+                    ContentUnavailableView {
+                        Label("All caught up", systemImage: "checkmark.circle")
+                    } description: {
+                        Text("No open findings across your projects.")
+                    } actions: {
+                        Button("Back to projects") { dismiss() }.frame(minHeight: 44)
+                    }
+                } else { ContentUnavailableView.search(text: search) }
+            }
+        }
+        .background(Color.paper)
+        .navigationTitle("Follow-up")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Project, room, trade or #")
+        .scrollDismissesKeyboard(.interactively)
+        .sheet(item: $selected, onDismiss: { now = Date() }) { row in
+            FindingEditor(siteID: row.siteID, item: row.item) { _ in now = Date() }
+        }
+        .onChange(of: phase) { _, state in if state == .active { now = Date() } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = Date() }
     }
 }
 
@@ -575,6 +691,7 @@ private struct WalkHeader: View {
 struct FindingRow: View {
     @EnvironmentObject private var store: PunchLedger
     let item: Finding
+    var siteName: String? = nil
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Group {
@@ -588,6 +705,10 @@ struct FindingRow: View {
             .frame(width: 70, height: 82).background(Color.paper)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 5) {
+                if let siteName {
+                    Text(siteName).font(.subheadline.bold()).foregroundStyle(Color.steel)
+                        .multilineTextAlignment(.leading)
+                }
                 HStack(spacing: 7) {
                     Marker(item.label)
                     Circle().fill(item.status == .closed ? Color.teal : .signal).frame(width: 7, height: 7)

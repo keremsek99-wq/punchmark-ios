@@ -17,10 +17,11 @@ concurrency:
 jobs:
   test:
     name: PunchMark device archive and simulator tests
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       APP: PunchMark
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
@@ -107,7 +108,7 @@ jobs:
                   if result.returncode == 0 and report.get("totalTestCount") == 0:
                       raise SystemExit("The scheme ran no tests.")
           raise SystemExit(result.returncode)
-      - name: Capture the home and Pro screens on the test iPhone
+      - name: Capture the first visit, Pro and return screens on the test iPhone
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -122,19 +123,23 @@ jobs:
           xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$identifier" --preview-pro
           sleep 5
           xcrun simctl io "$SIMULATOR_UDID" screenshot "$RUNNER_TEMP/$APP-pro.png"
+          xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$identifier" --preview-return
+          sleep 5
+          xcrun simctl io "$SIMULATOR_UDID" screenshot "$RUNNER_TEMP/$APP-return.png"
+          test -s "$RUNNER_TEMP/$APP-return.png"
           test -s "$RUNNER_TEMP/$APP.png"
           test -s "$RUNNER_TEMP/$APP-pro.png"
 
           # Only publish small previews from a clean simulator on main pushes.
           if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
-            python3 - "$RUNNER_TEMP/$APP.png" "$RUNNER_TEMP/$APP-pro.png" <<'PY'
+            python3 - "$RUNNER_TEMP/$APP.png" "$RUNNER_TEMP/$APP-pro.png" "$RUNNER_TEMP/$APP-return.png" <<'PY'
           import base64
           import subprocess
           import sys
           from pathlib import Path
 
-          sources = dict(zip(("home", "pro"), map(Path, sys.argv[1:])))
-          for width, quality in ((360, 58), (320, 55), (280, 55)):
+          sources = dict(zip(("home", "pro", "return"), map(Path, sys.argv[1:])))
+          for width, quality in ((390, 70), (360, 65), (320, 61)):
               previews = {}
               for screen, source in sources.items():
                   jpeg = source.with_suffix(".jpg")
@@ -143,19 +148,20 @@ jobs:
                       "-s", "formatOptions", str(quality), str(source), "--out", str(jpeg),
                   ], check=True, stdout=subprocess.DEVNULL)
                   previews[screen] = base64.b64encode(jpeg.read_bytes()).decode("ascii")
-              if sum(map(len, previews.values())) <= 65536:
+              if sum(map(len, previews.values())) <= 150000:
                   break
           for screen, data in previews.items():
               for offset in range(0, len(data), 1600):
                   print(f"UXSHOT|{screen}|{offset // 1600 + 1}|{data[offset:offset + 1600]}")
           PY
           fi
-      - name: Save both simulator screenshots
+      - name: Save all three simulator screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.APP }}-launch
           path: |
             ${{ runner.temp }}/${{ env.APP }}.png
             ${{ runner.temp }}/${{ env.APP }}-pro.png
+            ${{ runner.temp }}/${{ env.APP }}-return.png
           if-no-files-found: error
           retention-days: 14

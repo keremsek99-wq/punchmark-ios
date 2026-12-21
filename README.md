@@ -2,7 +2,7 @@
 
 [![iOS tests](https://github.com/keremsek99-wq/punchmark-ios/actions/workflows/ios-check.yml/badge.svg)](https://github.com/keremsek99-wq/punchmark-ios/actions/workflows/ios-check.yml)
 
-SwiftUI · iPhone · iOS 17+ · 0.5.0 (5)
+SwiftUI · iPhone · iOS 17+ · 0.6.0 (6)
 
 PunchMark tracks construction punch lists from the first inspection through the repair check. Each finding can include a location, trade, due date, annotated photos and a repair record.
 
@@ -14,6 +14,10 @@ PunchMark tracks construction punch lists from the first inspection through the 
 
 When you return, open the project and tap **Add finding** or **Start recheck**. During a walk, **Save & add next** carries the room and trade into a new finding. Projects, rechecks and PDF, Excel and CSV exports are free.
 
+## Review work across projects
+
+Tap **Follow-up** beside the project count to see active findings across your sites. Overdue items come first, followed by urgent items, work due today and other open items. Each finding appears once. Search by project, room, trade or finding number. The project name stays visible when you open a finding. **Mark closed & save** takes it off this list and keeps its photos, notes and history in the original project. The sample project stays separate.
+
 Photos and inspection records stay on the device. Reports can include names, photos and signatures. Review the selected findings before sharing.
 
 ## Try Trade briefs
@@ -21,6 +25,8 @@ Photos and inspection records stay on the device. Reports can include names, pho
 On the projects screen, tap the info icon and choose **Privacy & purchases → Preview Trade briefs**. Projects with an open finding assigned to a trade also show **Trade briefs**. Tap **Include the next 7 days** to expand the sample tile crew list, then **Through today** to narrow it. The example is free. Tap **Continue free** to leave it.
 
 A one-time Pro purchase lets you group open work by trade and deadline, check overdue items and preview the text before sharing it with a crew.
+
+A pending approval stays visible when you close and reopen the offer during the session. If a request was declined, the recheck only looks for existing access. It does not initiate another purchase.
 
 ## Run locally
 
@@ -34,13 +40,15 @@ Open the downloaded [Turkish browser demo](preview/PunchMark.html) with JavaScri
 
 Saving a new finding or closing an existing one counts. Routine edits and work in the sample project are excluded.
 
-The [review logic](Sources/ProAccess.swift) requires four completions at least 30 seconds apart and 24 hours since the first. It waits for a quiet moment with no keyboard, modal or purchase in progress. Requests are limited to one per version, at least 120 days apart, and three per rolling year. StoreKit decides whether to show a prompt. TestFlight suppresses it.
+The [review logic](Sources/ProAccess.swift) requires four completions at least 30 seconds apart and 24 hours since the first. It pauses for 15 minutes in the current session after viewing an offer or interacting with checkout and waits for a quiet moment with no keyboard, modal or purchase in progress. Requests are limited to one per version, at least 120 days apart, and three per rolling year. StoreKit decides whether to show a prompt. TestFlight suppresses it.
 
 ## Checks
 
 Run `python3 tools/check.py` to validate the project and StoreKit settings. Test the browser demo with `node --test tools/*.test.cjs` on Node.js 22+.
 
-On pushes and pull requests to `main`, the [iOS workflow](.github/workflows/ios-check.yml) runs both checks, verifies an unsigned iPhone Release archive and runs XCTest on a simulator. The `PunchMark-launch` artifact keeps two screenshots for 14 days. `PunchMark.png` shows first launch and `PunchMark-pro.png` shows the Pro example. To open that screen directly, pass `--preview-pro` to a Debug build in Simulator.
+On pushes and pull requests to `main`, the [iOS workflow](.github/workflows/ios-check.yml) runs both checks, verifies an unsigned iPhone Release archive and runs XCTest on a simulator. The `PunchMark-launch` artifact keeps three screenshots for 14 days. `PunchMark.png` shows first launch, `PunchMark-return.png` shows a return visit and `PunchMark-pro.png` shows the Pro example. To open that screen directly, pass `--preview-pro` to a Debug build in Simulator.
+
+To inspect the returning user experience, launch a Debug simulator build with `--preview-return`. This opens Follow-up with two example sites in a fresh temporary directory. The normal project register is untouched.
 
 ## Release checks and internal testing
 
