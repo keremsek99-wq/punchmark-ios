@@ -1,0 +1,87 @@
+name: PunchMark iOS
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: PunchMark simulator tests
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      APP: PunchMark
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate the project
+        run: |
+          python3 tools/check.py
+          plutil -lint "$APP.xcodeproj/project.pbxproj" PrivacyInfo.xcprivacy
+          xmllint --noout "$APP.xcodeproj/xcshareddata/xcschemes/$APP.xcscheme"
+          xcodebuild -version
+      - name: Test the browser demo
+        run: node --test tools/*.test.cjs
+      - name: Run XCTest on an available iPhone
+        shell: 'python3 {0}'
+        run: |
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          app = os.environ["APP"]
+          project = ["-project", f"{app}.xcodeproj", "-scheme", app]
+          destinations = subprocess.check_output(
+              ["xcodebuild", *project, "-showdestinations"], text=True
+          ).split("Ineligible destinations", 1)[0]
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"])
+          candidates = []
+          for runtime, devices in json.loads(raw)["devices"].items():
+              if ".iOS-" not in runtime:
+                  continue
+              version = tuple(int(v) for v in runtime.split(".iOS-")[-1].split("-") if v.isdigit())
+              for device in devices:
+                  if (version >= (17,) and device["name"].startswith("iPhone")
+                          and device.get("isAvailable", True) and device["udid"] in destinations):
+                      candidates.append((version, device["state"] == "Booted", device["name"], device["udid"]))
+          if not candidates:
+              print(destinations)
+              raise SystemExit("No supported iPhone simulator with iOS 17 or newer.")
+          version, _, model, udid = max(candidates)
+          print(f"Testing {app} on {model} with iOS {'.'.join(map(str, version))}", flush=True)
+          temp = Path(os.environ["RUNNER_TEMP"])
+          bundle = temp / f"{app}.xcresult"
+          result = subprocess.run([
+              "xcodebuild", "-quiet", "test", *project, "-configuration", "Debug",
+              "-destination", f"platform=iOS Simulator,id={udid}",
+              "-derivedDataPath", temp / f"{app}-build", "-resultBundlePath", bundle,
+              "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
+          ])
+          if bundle.exists():
+              summary = subprocess.run([
+                  "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle,
+              ], capture_output=True, text=True)
+              if summary.returncode == 0:
+                  report = json.loads(summary.stdout)
+                  line = (f"{app} on {model} — {report.get('passedTests', 0)} passed, "
+                          f"{report.get('failedTests', 0)} failed, {report.get('skippedTests', 0)} skipped")
+                  print(line)
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+                      print(line, file=output)
+                  for failure in report.get("testFailures", [])[:12]:
+                      print(failure.get("testName", ""), failure.get("failureText", ""))
+                  if result.returncode == 0 and report.get("totalTestCount") == 0:
+                      raise SystemExit("The scheme ran no tests.")
+          raise SystemExit(result.returncode)

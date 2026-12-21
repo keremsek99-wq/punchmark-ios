@@ -1,0 +1,32 @@
+{
+  "identifier" : "FCDD8C1A",
+  "nonRenewingSubscriptions" : [],
+  "products" : [
+    {
+      "displayPrice" : "39.99",
+      "familyShareable" : false,
+      "internalID" : "DEE12F01",
+      "localizations" : [
+        {
+          "description" : "Share open tasks with each trade.",
+          "displayName" : "Trade briefs",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.keremsekerci.preview.punchmark.pro",
+      "referenceName" : "PunchMark Pro",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_billingGracePeriodEnabled" : false,
+    "_renewalBillingIssuesEnabled" : false,
+    "_storefront" : "USA",
+    "_timeRate" : 0
+  },
+  "subscriptionGroups" : [],
+  "version" : {
+    "major" : 2,
+    "minor" : 0
+  }
+}
