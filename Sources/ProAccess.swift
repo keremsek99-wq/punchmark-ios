@@ -193,6 +193,14 @@ struct ReviewHistory: Codable, Equatable {
         return true
     }
 
+    mutating func addSession(_ times: [Date], ending now: Date) -> Bool {
+        var changed = false
+        for time in times.sorted() where time <= now {
+            if complete(at: time) { changed = true }
+        }
+        return changed
+    }
+
     func eligible(version: String, at now: Date) -> Bool {
         guard !version.isEmpty, lastVersion != version, completions >= 4,
               let firstUse, now.timeIntervalSince(firstUse) >= 86_400 else { return false }
@@ -229,10 +237,17 @@ enum ReviewMilestone {
     }
 
     static func record() {
+        record(completions: [Date()])
+    }
+
+    // Count work at its original time. Offer a review only after the user
+    // leaves a lesson or finishes saving, never over the results sheet.
+    static func record(completions: [Date]) {
+        guard !completions.isEmpty else { return }
         cancel.send(())
         var value = history
         let now = Date()
-        guard value.complete(at: now) else { return }
+        guard value.addSession(completions, ending: now) else { return }
         history = value
         if value.eligible(version: version, at: now) { candidate.send(now) }
     }
@@ -240,7 +255,7 @@ enum ReviewMilestone {
     static func claim(_ event: Date) -> Bool {
         var value = history
         let now = Date()
-        guard value.lastUse == event, now.timeIntervalSince(event) < 6,
+        guard let latest = value.lastUse, latest <= event, (0..<6).contains(now.timeIntervalSince(event)),
               value.eligible(version: version, at: now) else { return false }
         value.requested(version: version, at: now)
         history = value

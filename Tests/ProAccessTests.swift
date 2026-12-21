@@ -92,8 +92,22 @@ final class ReviewHistoryTests: XCTestCase {
         XCTAssertFalse(restored.eligible(version: "", at: now))
     }
 
+    func testMultiLessonSessionUsesActualCompletionTimesAndRejectsDuplicates() {
+        var h = ReviewHistory()
+        let times = [80.0, 7, 5, 20, 70, 130, 300].map { epoch.addingTimeInterval($0) }
+        let end = epoch.addingTimeInterval(200)
+        XCTAssertTrue(h.addSession(times, ending: end))
+        XCTAssertEqual(h.completions, 3)
+        XCTAssertEqual(h.firstUse, epoch.addingTimeInterval(5))
+        XCTAssertEqual(h.lastUse, epoch.addingTimeInterval(130))
+        XCTAssertFalse(h.addSession(times, ending: end))
+        XCTAssertFalse(h.addSession([], ending: end))
+    }
+
     func testCooldownVersionAndRollingYearLimits() {
         var h = ReviewHistory()
+        // The first eligible review requires a full day of previous usage.
+        h.complete(at: epoch)
         for i in 0...2 {
             let now = epoch.addingTimeInterval(Double(i * 120 + 1) * day)
             for j in 0..<4 { h.complete(at: now.addingTimeInterval(Double(j - 3) * 60)) }
