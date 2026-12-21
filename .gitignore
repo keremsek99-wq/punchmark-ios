@@ -8,3 +8,15 @@ xcuserdata/
 *.p8
 *.ipa
 *.xcarchive/
+*.keychain-db
+*.keychain
+*.pem
+*.pfx
+*.cer
+*.provisionprofile
+*.p12.b64
+*.p8.b64
+.env
+.env.*
+__pycache__/
+*.xcresult/

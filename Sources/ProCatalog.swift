@@ -2,7 +2,7 @@ import SwiftUI
 
 enum ProCatalog {
     static let app = "PunchMark"
-    static let id = "com.keremsekerci.preview.punchmark.pro"
+    static let id = "com.keremsekerci.punchmark.pro"
     static let symbol = "list.clipboard"
     static let title = "Trade briefs"
     static let lead = "Give each trade the list they need for the next walk."

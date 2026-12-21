@@ -104,6 +104,13 @@ def main():
     for name in re.findall(r'path = "?((?:Sources|Tests)/[^";]+)"?;', pbx):
         require((ROOT / name).is_file(), f"Missing project input {name}")
     check_resources(app, source, pbx)
+    bundle = "com.keremsekerci." + app.lower()
+    require(pbx.count(f"PRODUCT_BUNDLE_IDENTIFIER = {bundle};") == 2
+            and pbx.count(f"PRODUCT_BUNDLE_IDENTIFIER = {bundle}.tests;") == 2
+            and pbx.count("DEVELOPMENT_TEAM = Y2QMC43SDB;") == 4,
+            "Check release team and bundle IDs")
+    require(f'static let id = "{bundle}.pro"' in source, "Unexpected purchase identifier")
+    require(scheme.find("ArchiveAction").get("buildConfiguration") == "Release", "Archive must use Release")
     check_store(app, scheme, pbx)
     count = sum(len(re.findall(r"\bfunc test\w+\(", read(path))) for path in tests)
     require(count > 0, "No XCTest methods found")

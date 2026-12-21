@@ -1,0 +1,50 @@
+name: TestFlight
+run-name: "TestFlight • ${{ inputs.operation }} • build ${{ inputs.build }}"
+"on":
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Export a signed build locally or upload it for internal testing"
+        type: choice
+        required: true
+        default: export-only
+        options:
+          - export-only
+          - upload-internal
+      build:
+        description: "Unused build number for this version (1–9999)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight-main
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main' && github.repository == 'keremsek99-wq/punchmark-ios'
+    environment: testflight
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Xcode project and catalog
+        run: |
+          python3 tools/check.py
+          xcodebuild -version
+      - name: Sign and verify the release
+        env:
+          BUILD_NUMBER: ${{ inputs.build }}
+          MODE: ${{ inputs.operation }}
+          IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+          IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          PROFILE_APP_BASE64: ${{ secrets.PROFILE_APP_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: python3 tools/testflight.py
