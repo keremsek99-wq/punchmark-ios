@@ -4,6 +4,14 @@ import UIKit
 /// Fast repeat visits start with the same room and trade, but a new number,
 /// no inherited evidence, and no inherited urgency or deadline.
 enum CaptureDefaults {
+    static let repairs = ["Touch up paint", "Repair chip", "Seal gap", "Align door", "Fix leak", "Replace trim"]
+    static let areas = ["Lobby", "Kitchen", "Hallway", "Bathroom", "Bedroom", "Exterior"]
+
+    static func suggestions(_ recent: [String], adding common: [String]) -> [String] {
+        var seen = Set<String>()
+        return (Array(recent.prefix(4)) + common).filter { seen.insert($0.lowercased()).inserted }
+    }
+
     static func next(after saved: Finding) -> Finding {
         Finding(location: saved.location.clean, assignee: saved.assignee.clean)
     }
@@ -24,7 +32,9 @@ struct FindingEditor: View {
     @EnvironmentObject private var ledger: PunchLedger
     @Environment(\.dismiss) private var dismiss
     let siteID: UUID
-    let onSave: () -> Void
+    let onSave: (Finding) -> Void
+    private let suggestedName: String
+    @State private var pendingSite: Site?
     @State private var item: Finding
     @State private var original: Finding
     @State private var pending: [UUID: Data] = [:]
@@ -38,10 +48,13 @@ struct FindingEditor: View {
     @State private var lastSaved: String?
     @State private var rooms: [String] = []
     @State private var trades: [String] = []
+    @State private var repairs: [String] = []
 
-    init(siteID: UUID, item: Finding, onSave: @escaping () -> Void) {
+    init(siteID: UUID, item: Finding, newSite: Site? = nil, onSave: @escaping (Finding) -> Void) {
         self.siteID = siteID
         self.onSave = onSave
+        suggestedName = newSite?.name ?? ""
+        _pendingSite = State(initialValue: newSite)
         _item = State(initialValue: item)
         _original = State(initialValue: item)
         _followUp = State(initialValue: item.number != 0)
@@ -49,8 +62,10 @@ struct FindingEditor: View {
 
     private var isNew: Bool { item.number == 0 }
     private var busy: Bool { loadingBefore || loadingAfter }
-    private var changed: Bool { item != original }
-    private var canSave: Bool { item.valid && !busy }
+    private var changed: Bool {
+        item != original || (pendingSite != nil && pendingSite?.name != suggestedName)
+    }
+    private var canSave: Bool { item.valid && !busy && pendingSite?.name.clean.isEmpty != true }
 
     var body: some View {
         NavigationStack {
@@ -64,7 +79,7 @@ struct FindingEditor: View {
                                 Text("Original finding").tag(false)
                             }.pickerStyle(.segmented).disabled(busy)
                         } else if let lastSaved {
-                            Label("\(lastSaved) saved. Room and trade carried forward.", systemImage: "checkmark.circle.fill")
+                            Label("\(lastSaved) saved. Ready for the next finding.", systemImage: "checkmark.circle.fill")
                                 .font(.footnote.weight(.medium)).foregroundStyle(.teal)
                         }
                         if followUp {
@@ -85,7 +100,7 @@ struct FindingEditor: View {
             }
             .background(Color.paper)
             .safeAreaInset(edge: .bottom) { actions }
-            .navigationTitle(isNew ? "New finding" : item.label)
+            .navigationTitle(pendingSite != nil ? "First finding" : (isNew ? "New finding" : item.label))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -94,7 +109,7 @@ struct FindingEditor: View {
                     }.disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }.disabled(!canSave || !changed)
+                    if !isNew { Button("Save") { save() }.disabled(!canSave || !changed) }
                 }
             }
             .onAppear { refreshChoices() }
@@ -115,8 +130,17 @@ struct FindingEditor: View {
     @ViewBuilder
     private var actions: some View {
         if isNew {
-            ActionBar(label: "Save & add next", symbol: "plus.circle.fill") { save(next: true) }
-                .disabled(!canSave).opacity(canSave ? 1 : 0.5)
+            VStack(alignment: .leading, spacing: 5) {
+                if !canSave && !busy {
+                    Text(requiredHint).font(.footnote).foregroundStyle(.secondary)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { saveAndNext.fixedSize(); saveOne.fixedSize(horizontal: true, vertical: false) }
+                        .frame(maxWidth: .infinity)
+                    VStack(spacing: 6) { saveOne; saveAndNext }
+                }
+                .disabled(!canSave).opacity(canSave ? 1 : 0.55)
+            }.padding(.horizontal).padding(.vertical, 9).background(.regularMaterial)
         } else if followUp {
             let closed = item.status == .closed
             ActionBar(label: closed ? "Reopen & save" : "Mark closed & save",
@@ -127,22 +151,60 @@ struct FindingEditor: View {
         }
     }
 
+    private var requiredHint: String {
+        if pendingSite?.name.clean.isEmpty == true { return "Name this project to save it." }
+        if item.title.clean.isEmpty && item.location.clean.isEmpty { return "Choose a repair and an area, or type your own." }
+        return item.title.clean.isEmpty ? "Add a repair to continue." : "Choose a room, floor or area."
+    }
+
+    private var saveOne: some View {
+        Button { save() } label: {
+            Text("Save finding").font(.headline).padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(Color.steel).background(Color.signal, in: RoundedRectangle(cornerRadius: 13))
+        }.buttonStyle(.plain)
+    }
+
+    private var saveAndNext: some View {
+        Button("Save & add next") { save(next: true) }
+            .font(.subheadline.bold()).frame(minHeight: 44)
+            .accessibilityHint("Keep this room and trade for the next item.")
+    }
+
     @ViewBuilder
     private var capture: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Marker("Before · Initial visit")
-            CapturePhotoStrip(keys: $item.before, pending: $pending, working: $loadingBefore)
-        }.captureCard()
+        if let draft = pendingSite {
+            VStack(alignment: .leading, spacing: 6) {
+                Marker("New project").foregroundStyle(.secondary)
+                TextField("Project name", text: Binding(
+                    get: { pendingSite?.name ?? draft.name },
+                    set: { pendingSite?.name = String($0.prefix(60)) }
+                )).font(.headline).accessibilityLabel("Project name")
+                Text("Created when you save this finding.").font(.footnote).foregroundStyle(.secondary)
+            }.captureCard()
+        } else if isNew, let site = ledger.site(siteID) {
+            Label(site.name, systemImage: "building.2")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Color.steel)
+        }
 
         VStack(alignment: .leading, spacing: 13) {
             TextField("What needs fixing?", text: $item.title.limited(80), axis: .vertical)
                 .font(.headline).lineLimit(1...3).accessibilityLabel("Finding title")
+            if isNew && item.title.clean.isEmpty {
+                QuickChoices(options: CaptureDefaults.suggestions(repairs, adding: CaptureDefaults.repairs),
+                             field: "Finding", value: $item.title.limited(80))
+            }
             Divider()
             CaptureField(symbol: "mappin.and.ellipse", label: "Room, floor or area",
-                         value: $item.location.limited(55), choices: rooms)
+                         value: $item.location.limited(55), choices: rooms, defaults: isNew ? CaptureDefaults.areas : [])
             Divider()
             CaptureField(symbol: "person.2", label: "Trade or person (optional)",
                          value: $item.assignee.limited(45), choices: trades)
+        }.captureCard()
+
+        VStack(alignment: .leading, spacing: 10) {
+            Marker("Before · Optional")
+            CapturePhotoStrip(keys: $item.before, pending: $pending, working: $loadingBefore)
         }.captureCard()
 
         VStack(alignment: .leading, spacing: 12) {
@@ -269,21 +331,21 @@ struct FindingEditor: View {
         guard let site = ledger.site(siteID) else { return }
         rooms = CaptureDefaults.recent(site.findings, field: \.location)
         trades = CaptureDefaults.recent(site.findings, field: \.assignee)
+        repairs = CaptureDefaults.recent(site.findings, field: \.title)
     }
 
-    private func save(next: Bool = false, status: FindingStatus? = nil) {
+    @MainActor private func save(next: Bool = false, status: FindingStatus? = nil) {
         guard canSave else { return }
         do {
-            guard var site = ledger.site(siteID) else { throw LedgerError.missing }
-            guard isNew || site.findings.contains(where: { $0.id == item.id }) else { throw LedgerError.missing }
             var candidate = item
             if let status { candidate.status = status }
-            try site.put(candidate)
-            try ledger.save(site, photos: pending)
-            onSave()
+            let result = try ledger.record(candidate, original: original, siteID: siteID,
+                                           newSite: pendingSite, photos: pending)
+            pendingSite = nil
+            onSave(result.finding)
             if next {
-                lastSaved = site.findings.first(where: { $0.id == candidate.id })?.label
-                let fresh = CaptureDefaults.next(after: candidate)
+                lastSaved = result.finding.label
+                let fresh = CaptureDefaults.next(after: result.finding)
                 pending = [:]
                 original = fresh
                 item = fresh
@@ -291,6 +353,7 @@ struct FindingEditor: View {
                 refreshChoices()
             } else {
                 dismiss()
+                if result.milestone { ReviewMilestone.record() }
             }
         } catch { trouble = error.localizedDescription }
     }
@@ -320,6 +383,7 @@ private struct CaptureField: View {
     let label: String
     @Binding var value: String
     let choices: [String]
+    var defaults: [String] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -331,18 +395,32 @@ private struct CaptureField: View {
                         ForEach(choices, id: \.self) { choice in
                             Button(choice) { value = choice }
                         }
-                    } label: { Image(systemName: "list.bullet").frame(width: 35, height: 34) }
+                    } label: { Image(systemName: "list.bullet").frame(width: 44, height: 44) }
                         .accessibilityLabel("Choose from project")
                 }
             }
-            if !choices.isEmpty && value.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(Array(choices.prefix(5)), id: \.self) { choice in
-                            Button(choice) { value = choice }
-                                .buttonStyle(.bordered).controlSize(.small).lineLimit(1)
-                        }
+            if (!choices.isEmpty || !defaults.isEmpty) && value.clean.isEmpty {
+                QuickChoices(options: CaptureDefaults.suggestions(choices, adding: defaults), field: label, value: $value)
+            }
+        }
+    }
+}
+
+private struct QuickChoices: View {
+    let options: [String]
+    let field: String
+    @Binding var value: String
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(options, id: \.self) { title in
+                    Button { value = title } label: {
+                        Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                            .padding(.horizontal, 12).frame(minHeight: 44)
+                            .background(Color.paper, in: RoundedRectangle(cornerRadius: 11))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(field), \(title)")
                 }
             }
         }

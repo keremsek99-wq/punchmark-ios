@@ -59,83 +59,210 @@ extension View {
 
 struct SiteList: View {
     @EnvironmentObject private var store: PunchLedger
+    @Environment(\.scenePhase) private var phase
     @State private var draft: Site?
+    @State private var quick: PunchStart?
+    @State private var savedSite: UUID?
     @State private var trouble: String?
     @State private var path: [UUID] = []
+    @State private var today = Date()
+    @State private var search = ""
+
+    private var noProjects: Bool { !store.sites.contains { $0.isDemo != true } }
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
+            // Keep the capture sheet attached when the first commit replaces
+            // the welcome screen with the register during "Save & add next".
+            ZStack {
                 if store.locked {
                     ContentUnavailableView("Storage unavailable", systemImage: "externaldrive.badge.exclamationmark",
                                            description: Text(LedgerError.unreadable.localizedDescription))
-                } else if store.sites.isEmpty {
-                    VStack(spacing: 20) {
-                        Spacer()
-                        Image(systemName: "viewfinder.circle.fill")
-                            .font(.system(size: 94, weight: .medium)).foregroundStyle(Color.signal, Color.steel)
-                        Marker("01  /  Site inspections").foregroundStyle(.secondary)
-                        Text("Your first site walk").font(.title.bold())
-                        Text("Add a photo and a location. When the repair is done, capture the result and share a report.")
-                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        Spacer()
-                        VStack(spacing: 5) {
-                            Button("Explore a sample project") { openDemo() }
-                                .font(.headline).frame(minHeight: 44)
-                            Text("Try a recheck on the chipped tile in the lobby.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                        }.padding(.bottom)
-                    }.padding(.horizontal, 30)
+                } else if noProjects {
+                    welcome
                 } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            Marker("Project register  /  \(store.sites.count)").foregroundStyle(.secondary)
-                            ForEach(store.sites) { site in
-                                NavigationLink(value: site.id) {
-                                    VStack(alignment: .leading, spacing: 13) {
-                                        HStack {
-                                            Marker(site.client.isEmpty ? "Project" : site.client)
-                                            Spacer()
-                                            Image(systemName: "arrow.up.right")
-                                        }.foregroundStyle(.secondary)
-                                        Text(site.name).font(.title2.bold()).multilineTextAlignment(.leading)
-                                        ProgressView(value: site.fraction).tint(.teal)
-                                        HStack {
-                                            Text("\(site.openCount) active").bold()
-                                            Text("· \(site.closedCount) closed")
-                                            Spacer()
-                                            Text(site.updated, style: .date).foregroundStyle(.secondary)
-                                        }.font(.subheadline)
-                                    }.padding(19).background(.white, in: RoundedRectangle(cornerRadius: 16))
-                                }.buttonStyle(.plain)
-                            }
-                        }.padding()
-                    }
+                    register
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.paper)
             .safeAreaInset(edge: .bottom) {
                 if !store.locked {
-                    ActionBar(label: "New project", symbol: "plus") { draft = Site() }
+                    ActionBar(label: noProjects ? "Log first finding" : "New project & finding", symbol: "plus") {
+                        quick = PunchStart(newProjectIn: store.sites)
+                    }
                 }
             }
             .navigationTitle("PunchMark")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ProInfoButton(compact: true) }
-                if !store.locked && !store.sites.isEmpty {
+                if !store.locked && !noProjects {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Open sample", systemImage: "book.pages", action: openDemo)
+                        Menu {
+                            Button("New project only", systemImage: "folder.badge.plus") { draft = Site() }
+                            Button("Open sample", systemImage: "book.pages", action: openDemo)
+                        } label: { Label("Project options", systemImage: "ellipsis.circle") }
                     }
                 }
             }
             .navigationDestination(for: UUID.self) { ProjectPage(id: $0) }
             .sheet(item: $draft) { site in
-                SiteEditor(draft: site) { path.append(site.id) }
+                SiteEditor(draft: site) { search = ""; path.append(site.id) }
             }
+            .sheet(item: $quick, onDismiss: {
+                if let id = savedSite, store.site(id) != nil {
+                    search = ""
+                    path.append(id)
+                }
+                savedSite = nil
+            }) { start in
+                FindingEditor(siteID: start.siteID, item: start.finding, newSite: start.newSite) { _ in
+                    savedSite = start.siteID
+                }
+            }
+            .onChange(of: phase) { _, state in if state == .active { today = Date() } }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = Date() }
+            .onAppear { today = Date() }
             .problem($trouble)
         }
+    }
+
+    private var welcome: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("Site walk", systemImage: "checklist").font(.subheadline.bold()).foregroundStyle(Color.signal)
+                    Text("What needs fixing?").font(.largeTitle.bold())
+                    Text("Pick a repair and a room. Add a photo if it helps.")
+                        .foregroundStyle(.white.opacity(0.9))
+                    Divider().overlay(.white.opacity(0.25))
+                    Label("Your first save creates the project.", systemImage: "folder.badge.plus")
+                        .font(.footnote.weight(.medium))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(22).foregroundStyle(.white)
+                .background(Color.steel, in: RoundedRectangle(cornerRadius: 22))
+
+                Button(action: openDemo) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Explore a sample project").font(.headline)
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                        }
+                        HStack(spacing: 8) {
+                            illustration("Field2-before", title: "Before")
+                            illustration("Field2-after", title: "After")
+                        }.accessibilityHidden(true)
+                        Text("Follow the lobby tile from first photo to final report.")
+                            .foregroundStyle(.secondary).font(.subheadline)
+                    }
+                    .padding(16).background(.white, in: RoundedRectangle(cornerRadius: 18))
+                    .multilineTextAlignment(.leading)
+                }.buttonStyle(.plain)
+                Button("Set up a project only", systemImage: "folder.badge.plus") { draft = Site() }
+                    .font(.subheadline.bold()).frame(minHeight: 44).frame(maxWidth: .infinity)
+            }.frame(maxWidth: 600).padding()
+        }
+    }
+
+    private func illustration(_ asset: String, title: String) -> some View {
+        Color.paper.aspectRatio(1.55, contentMode: .fit)
+            .overlay { Image(asset).resizable().scaledToFill() }
+            .overlay(alignment: .bottomLeading) {
+                Text(title).font(.caption.bold()).foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.steel, in: Capsule()).padding(7)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var register: some View {
+        let all = ProjectWork.ordered(store.sites, now: today)
+        let found = all.filter { row in
+            search.clean.isEmpty || [row.site.name, row.site.client, row.site.inspector].contains {
+                $0.localizedCaseInsensitiveContains(search.clean)
+            }
+        }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 13) {
+                if all.count >= 4 || !search.isEmpty {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Project, client or inspector", text: $search)
+                        if !search.isEmpty {
+                            Button { search = "" } label: {
+                                Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Clear search")
+                        }
+                    }.padding(.horizontal, 13).frame(minHeight: 48)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 13))
+                }
+                if found.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                } else {
+                    Marker("Projects · \(found.count)").foregroundStyle(.secondary)
+                    ForEach(found) { row in
+                        projectCard(row, featured: row.id == found.first?.id)
+                    }
+                }
+            }.frame(maxWidth: 620).padding()
+        }.scrollDismissesKeyboard(.interactively)
+    }
+
+    private func projectCard(_ row: ProjectWork, featured: Bool) -> some View {
+        let site = row.site
+        let dark = featured && site.openCount > 0
+        let tint: Color = dark ? .white : .steel
+        let accent: Color = dark ? .signal : .steel
+        return VStack(alignment: .leading, spacing: 10) {
+            NavigationLink(value: site.id) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        if row.late > 0 {
+                            Label("\(row.late) overdue", systemImage: "calendar.badge.clock")
+                                .foregroundStyle(dark ? Color.signal : Color.red)
+                        } else if row.urgent > 0 {
+                            Label("\(row.urgent) urgent", systemImage: "exclamationmark.circle").foregroundStyle(accent)
+                        } else {
+                            Text(site.findings.isEmpty ? "Ready to start" : (row.first == nil ? "All closed" : "In progress"))
+                        }
+                        Spacer()
+                        Text(site.updated, style: .date)
+                    }.font(.caption.bold())
+                    Text(site.name).font(.title2.bold())
+                    if !site.client.clean.isEmpty { Text(site.client).font(.subheadline) }
+                    if !site.findings.isEmpty {
+                        ProgressView(value: site.fraction).tint(dark ? Color.signal : Color.teal)
+                        Text("\(site.openCount) active · \(site.closedCount) closed").font(.subheadline)
+                    }
+                    Label("Open project", systemImage: "arrow.up.right").font(.subheadline.bold())
+                        .foregroundStyle(accent)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if let item = row.first, featured {
+                Button { quick = PunchStart(existing: site, finding: item) } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Check \(item.label) · \(item.location)").font(.footnote).foregroundStyle(accent)
+                            Text(item.title).font(.headline).lineLimit(2)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                    .padding(13).background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(.plain)
+            }
+            Button { quick = PunchStart(existing: site) } label: {
+                Label(site.findings.isEmpty ? "Add first finding" : "Add finding", systemImage: "plus")
+                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 46)
+                    .foregroundStyle(Color.steel)
+                    .background(dark ? Color.signal : Color.paper, in: RoundedRectangle(cornerRadius: 12))
+            }.buttonStyle(.plain).accessibilityLabel("Add finding to \(site.name)")
+        }
+        .foregroundStyle(tint).multilineTextAlignment(.leading).padding(17)
+        .background(dark ? Color.steel : Color.white, in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func openDemo() {
@@ -230,17 +357,21 @@ struct ProjectPage: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     WalkHeader(site: site, now: now, query: $query, onStart: { recheck = true })
-                    if site.openCount > 0 {
+                    if site.findings.contains(where: { $0.status != .closed && !$0.assignee.clean.isEmpty }) {
                         Button { tradeBriefs = true } label: {
-                            HStack(spacing: 9) {
-                                Image(systemName: "person.2")
-                                Text("Trade briefs").font(.subheadline.bold())
-                                Marker("Pro").padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(Color.signal, in: Capsule())
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption.bold())
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "person.2")
+                                    Text("Trade briefs").font(.subheadline.bold())
+                                    Marker("Pro").padding(.horizontal, 7).padding(.vertical, 3)
+                                        .background(Color.signal, in: Capsule())
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption.bold())
+                                }
+                                Text("Share each crew’s open items separately.")
+                                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                             }
-                            .padding(.horizontal, 15).frame(minHeight: 46)
+                            .padding(.horizontal, 15).padding(.vertical, 12)
                             .background(.white, in: RoundedRectangle(cornerRadius: 13))
                         }
                         .accessibilityHint("Preview and share separate lists of active work for each trade in this project.")
@@ -275,7 +406,9 @@ struct ProjectPage: View {
                     Button("Report", systemImage: "square.and.arrow.up") { report = true }
                         .disabled(items.isEmpty)
                     Menu {
-                        Button("Trade briefs · Pro", systemImage: "person.2") { tradeBriefs = true }
+                        if site.findings.contains(where: { $0.status != .closed && !$0.assignee.clean.isEmpty }) {
+                            Button("Trade briefs · Pro", systemImage: "person.2") { tradeBriefs = true }
+                        }
                         Button("Edit project", systemImage: "pencil") { editProject = true }
                         Button(site.walkStarted == nil ? "Start recheck" : "Start next recheck", systemImage: "arrow.clockwise") { recheck = true }
                         Button("Delete project", systemImage: "trash", role: .destructive) { remove = true }
@@ -286,7 +419,12 @@ struct ProjectPage: View {
             .sheet(item: $draft, onDismiss: {
                 now = Date()
             }) { issue in
-                FindingEditor(siteID: id, item: issue) { now = Date() }
+                FindingEditor(siteID: id, item: issue) { saved in
+                    now = Date()
+                    if issue.number == 0, let latest = store.site(id), !query.matches(saved, in: latest, now: now) {
+                        query = WalkFilter()
+                    }
+                }
             }
             .sheet(isPresented: $report) { ReportPanel(site: site, visible: items) }
             .sheet(isPresented: $tradeBriefs) {

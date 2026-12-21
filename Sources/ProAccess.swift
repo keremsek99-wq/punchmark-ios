@@ -1,4 +1,6 @@
 import Foundation
+import Combine
+import UIKit
 import StoreKit
 import SwiftUI
 
@@ -102,7 +104,7 @@ final class ProAccess: ObservableObject {
 
     var busy: Bool { action != .idle }
     var canBuy: Bool {
-        rights.allowsPurchase && product != nil && !busy && notice != .unverified
+        rights.allowsPurchase && product != nil && !busy && notice != .unverified && notice != .pending
     }
 
     func loadPrice() async {
@@ -174,14 +176,138 @@ final class ProAccess: ObservableObject {
     }
 }
 
+/// Only task completions count. No scores, ratings, user content or receipt data.
+struct ReviewHistory: Codable, Equatable {
+    private(set) var firstUse: Date?
+    private(set) var lastUse: Date?
+    private(set) var completions = 0
+    private(set) var lastVersion: String?
+    private(set) var attempts: [Date] = []
+
+    @discardableResult
+    mutating func complete(at now: Date) -> Bool {
+        if let lastUse, now.timeIntervalSince(lastUse) < 30 { return false }
+        if firstUse == nil { firstUse = now }
+        lastUse = now
+        completions = min(4, completions + 1)
+        return true
+    }
+
+    func eligible(version: String, at now: Date) -> Bool {
+        guard !version.isEmpty, lastVersion != version, completions >= 4,
+              let firstUse, now.timeIntervalSince(firstUse) >= 86_400 else { return false }
+        if let previous = attempts.last, now.timeIntervalSince(previous) < 120 * 86_400 { return false }
+        return attempts.filter { now.timeIntervalSince($0) < 365 * 86_400 }.count < 3
+    }
+
+    mutating func requested(version: String, at now: Date) {
+        lastVersion = version
+        attempts = attempts.filter { now.timeIntervalSince($0) < 365 * 86_400 } + [now]
+        completions = 0
+    }
+}
+
+@MainActor
+enum ReviewMilestone {
+    private static let key = "app.review.history.v1"
+    private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    static let candidate = PassthroughSubject<Date, Never>()
+    static let cancel = PassthroughSubject<Void, Never>()
+    private static var history: ReviewHistory {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: key),
+                  let value = try? JSONDecoder().decode(ReviewHistory.self, from: data) else {
+                return ReviewHistory()
+            }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
+
+    static func record() {
+        cancel.send(())
+        var value = history
+        let now = Date()
+        guard value.complete(at: now) else { return }
+        history = value
+        if value.eligible(version: version, at: now) { candidate.send(now) }
+    }
+
+    static func claim(_ event: Date) -> Bool {
+        var value = history
+        let now = Date()
+        guard value.lastUse == event, now.timeIntervalSince(event) < 6,
+              value.eligible(version: version, at: now) else { return false }
+        value.requested(version: version, at: now)
+        history = value
+        return true
+    }
+}
+
+@MainActor
+private struct ReviewOpportunity: ViewModifier {
+    @Environment(\.requestReview) private var requestReview
+    @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var store: ProAccess
+    @State private var event: Date?
+    @State private var lastActive = Date()
+    @State private var keyboard = false
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(ReviewMilestone.candidate) { event = $0 }
+            .onReceive(ReviewMilestone.cancel) { _ in event = nil }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboard = true
+                event = nil
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                keyboard = false
+            }
+            .onChange(of: phase) { _, next in
+                event = nil
+                if next == .active { lastActive = Date() }
+            }
+            .onChange(of: store.busy) { _, busy in if busy { event = nil } }
+            .task(id: event) { @MainActor in
+                guard let pending = event, pending.timeIntervalSince(lastActive) > 15 else { return }
+                do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+                guard !Task.isCancelled, pending == event, phase == .active, !keyboard,
+                      !store.busy, store.notice != .pending,
+                      let scene = UIApplication.shared.connectedScenes
+                        .compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+                      let root = scene.keyWindow?.rootViewController, root.presentedViewController == nil,
+                      ReviewMilestone.claim(pending) else { return }
+                requestReview()
+            }
+    }
+}
+
 @MainActor
 struct ProHost<Content: View>: View {
     @StateObject private var store = ProAccess()
     @Environment(\.scenePhase) private var phase
     private let content: Content
     init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    @ViewBuilder private var root: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--preview-pro") {
+            ProOffer(es: false)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+
     var body: some View {
-        content.environmentObject(store)
+        root.modifier(ReviewOpportunity()).environmentObject(store)
             .task { await store.refresh() }
             .onChange(of: phase) { _, next in
                 if next == .active && store.action != .restoring { Task { await store.refresh() } }
@@ -225,73 +351,135 @@ private struct ProRestore: View {
 
 private struct ProOffer: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var store: ProAccess
     let es: Bool
+
+    private var benefit: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(es ? "Plan de examen" : ProCatalog.title, systemImage: ProCatalog.symbol)
+                .font(.subheadline.bold()).foregroundStyle(ProCatalog.ink)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(ProCatalog.accent.opacity(0.30), in: Capsule())
+            Text(es ? "¿Qué estudio hoy?" : ProCatalog.headline)
+                .font(.system(.largeTitle, design: .rounded).bold()).tracking(-0.6)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(es ? "Convierte los días que faltan en una meta diaria de práctica." : ProCatalog.lead)
+                .font(.body).foregroundStyle(ProCatalog.ink.opacity(0.82))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ProExample(es: es)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16).foregroundStyle(Color.white)
+                .background(ProCatalog.ink, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            ForEach(es ? ProCatalog.spanishPoints : ProCatalog.points, id: \.self) { line in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                    Text(line).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(es ? "Sigue gratis" : "Yours for free").font(.subheadline.bold())
+                Text(es ? "Las 140 preguntas, los simulacros y el repaso de errores." : ProCatalog.free)
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).background(ProCatalog.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    @ViewBuilder private var order: some View {
+        VStack(spacing: 5) {
+            if let status = store.status(es) {
+                HStack {
+                    if store.busy { ProgressView().controlSize(.small) }
+                    Text(status).font(.footnote).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.updatesFrequently)
+                }
+            }
+            if let offer = store.product {
+                Text(es ? "Compra única · Sin suscripción" : "One-time purchase · No subscription")
+                    .font(.footnote.weight(.medium)).padding(.bottom, 3)
+                Button {
+                    Task { await store.buy() }
+                } label: {
+                    Text((es ? "Desbloquear por " : "Unlock for ") + offer.displayPrice)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .foregroundStyle(.white)
+                        .background(ProCatalog.ink, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain).disabled(!store.canBuy).opacity(store.canBuy ? 1 : 0.6)
+                .accessibilityIdentifier("pro.buy")
+            } else if !store.busy {
+                Button {
+                    Task { await store.loadPrice() }
+                } label: {
+                    Label(es ? "Consultar precio" : "Check App Store price", systemImage: "arrow.clockwise")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.bordered)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 24) { links }.fixedSize(horizontal: true, vertical: false)
+                VStack(spacing: 0) { links }
+            }
+        }.frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var links: some View {
+        Button(es ? "Seguir gratis" : "Continue free") { dismiss() }
+            .font(.subheadline.bold()).frame(minHeight: 44)
+            .accessibilityIdentifier("pro.continueFree")
+        Button(es ? "Restaurar compras" : "Restore purchases") {
+            Task { await store.restore() }
+        }.font(.subheadline).frame(minHeight: 44).disabled(store.busy)
+            .accessibilityIdentifier("pro.restore")
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 19) {
-                    HStack {
-                        Image(systemName: ProCatalog.symbol).font(.largeTitle)
-                            .foregroundStyle(ProCatalog.ink)
-                            .frame(width: 64, height: 64)
-                            .background(ProCatalog.accent, in: RoundedRectangle(cornerRadius: 18))
-                        Spacer()
-                        Text(ProCatalog.app + " Pro").font(.headline)
+            GeometryReader { bounds in
+                let inline = typeSize.isAccessibilitySize || bounds.size.height < 510 || typeSize >= .xxLarge
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        benefit
+                        details
+                        if inline { order }
                     }
-                    Text(es ? "Plan de examen" : ProCatalog.title)
-                        .font(.largeTitle.bold())
-                    Text(es ? "Organiza el repaso hasta el día del examen." : ProCatalog.lead)
-                        .font(.title3).fixedSize(horizontal: false, vertical: true)
-                    ForEach(es ? ProCatalog.spanishPoints : ProCatalog.points, id: \.self) { line in
-                        Label(line, systemImage: "checkmark.circle.fill").font(.body)
+                    .frame(maxWidth: 560, alignment: .leading).padding(20)
+                    .frame(maxWidth: .infinity)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !inline {
+                        order.frame(maxWidth: 560).padding(.horizontal, 20).padding(.top, 12)
+                            .frame(maxWidth: .infinity)
+                            .background(.regularMaterial)
+                            .overlay(alignment: .top) { Divider() }
                     }
-                    Divider()
-                    Text(es ? "Incluido gratis" : "Included for free")
-                        .font(.subheadline.bold())
-                    Text(es ? "Las 140 preguntas, los simulacros y el repaso de errores." : ProCatalog.free)
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    VStack(spacing: 8) {
-                        if let offer = store.product {
-                            Button {
-                                Task { await store.buy() }
-                            } label: {
-                                Text((es ? "Desbloquear por " : "Unlock for ") + offer.displayPrice)
-                                    .font(.headline).multilineTextAlignment(.center)
-                                    .frame(maxWidth: .infinity, minHeight: 52)
-                                    .padding(.horizontal, 6)
-                                    .foregroundStyle(.white)
-                                    .background(ProCatalog.ink, in: RoundedRectangle(cornerRadius: 15))
-                            }.buttonStyle(.plain).disabled(!store.canBuy).opacity(store.canBuy ? 1 : 0.55)
-                        } else if !store.busy {
-                            Button(es ? "Volver a consultar el precio" : "Retry price") {
-                                Task { await store.loadPrice() }
-                            }.buttonStyle(.borderedProminent)
-                        }
-                        Text(es ? "Pago único. Sin renovación." : "One-time purchase. No renewal.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        ProRestore(es: es)
-                        Button(es ? "Seguir gratis" : "Continue free") { dismiss() }
-                            .font(.headline).frame(minHeight: 44)
-                    }.frame(maxWidth: .infinity)
-                }.padding(22).frame(maxWidth: 570)
+                }
             }
+            .foregroundStyle(ProCatalog.ink)
+            .navigationTitle(ProCatalog.app + " Pro")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(es ? "Cerrar" : "Close") { dismiss() }
+                        .accessibilityIdentifier("pro.close")
                 }
             }
         }
         .tint(ProCatalog.ink).preferredColorScheme(.light)
+        .onAppear { ReviewMilestone.cancel.send(()) }
         .task { await store.loadPrice() }
         .onDisappear { store.clearPendingHint() }
-        .task(id: store.notice) {
-            if store.notice == .pending {
-                try? await Task.sleep(for: .seconds(6))
-                if !Task.isCancelled { store.clearPendingHint() }
-            }
-        }
     }
 }
 
@@ -317,6 +505,7 @@ private struct ProInfoView: View {
     @EnvironmentObject private var store: ProAccess
     @Environment(\.dismiss) private var dismiss
     let es: Bool
+    @State private var showOffer = false
     var body: some View {
         NavigationStack {
             List {
@@ -325,6 +514,9 @@ private struct ProInfoView: View {
                     if store.rights.checked {
                         Text(store.rights.unlocked ? (es ? "Desbloqueado" : "Unlocked") :
                              (es ? "Compra opcional de pago único" : "Optional one-time purchase"))
+                    }
+                    if store.rights.allowsPurchase {
+                        Button(es ? "Ver el ejemplo de Pro" : "Preview " + ProCatalog.title) { showOffer = true }
                     }
                     ProRestore(es: es)
                 }
@@ -344,5 +536,9 @@ private struct ProInfoView: View {
                 }
             }
         }.preferredColorScheme(.light).tint(ProCatalog.ink)
+        .sheet(isPresented: $showOffer) {
+            ProOffer(es: es)
+                .onChange(of: store.rights.unlocked) { _, value in if value { showOffer = false } }
+        }
     }
 }

@@ -107,7 +107,7 @@ jobs:
                   if result.returncode == 0 and report.get("totalTestCount") == 0:
                       raise SystemExit("The scheme ran no tests.")
           raise SystemExit(result.returncode)
-      - name: Capture a fresh launch on the test iPhone
+      - name: Capture the home and Pro screens on the test iPhone
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -119,10 +119,43 @@ jobs:
           xcrun simctl launch "$SIMULATOR_UDID" "$identifier"
           sleep 5
           xcrun simctl io "$SIMULATOR_UDID" screenshot "$RUNNER_TEMP/$APP.png"
-      - name: Save the simulator screenshot
+          xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$identifier" --preview-pro
+          sleep 5
+          xcrun simctl io "$SIMULATOR_UDID" screenshot "$RUNNER_TEMP/$APP-pro.png"
+          test -s "$RUNNER_TEMP/$APP.png"
+          test -s "$RUNNER_TEMP/$APP-pro.png"
+
+          # Only publish small previews from a clean simulator on main pushes.
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            python3 - "$RUNNER_TEMP/$APP.png" "$RUNNER_TEMP/$APP-pro.png" <<'PY'
+          import base64
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          sources = dict(zip(("home", "pro"), map(Path, sys.argv[1:])))
+          for width, quality in ((360, 58), (320, 55), (280, 55)):
+              previews = {}
+              for screen, source in sources.items():
+                  jpeg = source.with_suffix(".jpg")
+                  subprocess.run([
+                      "sips", "--resampleWidth", str(width), "-s", "format", "jpeg",
+                      "-s", "formatOptions", str(quality), str(source), "--out", str(jpeg),
+                  ], check=True, stdout=subprocess.DEVNULL)
+                  previews[screen] = base64.b64encode(jpeg.read_bytes()).decode("ascii")
+              if sum(map(len, previews.values())) <= 65536:
+                  break
+          for screen, data in previews.items():
+              for offset in range(0, len(data), 1600):
+                  print(f"UXSHOT|{screen}|{offset // 1600 + 1}|{data[offset:offset + 1600]}")
+          PY
+          fi
+      - name: Save both simulator screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.APP }}-launch
-          path: ${{ runner.temp }}/${{ env.APP }}.png
+          path: |
+            ${{ runner.temp }}/${{ env.APP }}.png
+            ${{ runner.temp }}/${{ env.APP }}-pro.png
           if-no-files-found: error
           retention-days: 14

@@ -155,12 +155,80 @@ extension String {
     var clean: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
+/// No register entry is written when this in-memory route is opened or dismissed.
+struct PunchStart: Identifiable {
+    let id = UUID()
+    let siteID: UUID
+    let newSite: Site?
+    let finding: Finding
+
+    init(existing site: Site, finding: Finding = Finding()) {
+        siteID = site.id
+        newSite = nil
+        self.finding = finding
+    }
+
+    init(newProjectIn sites: [Site], now: Date = .now) {
+        let title = "Site walk · " + now.formatted(.dateTime.month(.abbreviated).day().year())
+        let existingNames = Set(sites.map { $0.name.clean.lowercased() })
+        var name = title
+        var suffix = 1
+        while existingNames.contains(name.lowercased()) {
+            suffix += 1
+            name = "\(title) (\(suffix))"
+        }
+        let site = Site(name: name)
+        siteID = site.id
+        newSite = site
+        finding = Finding()
+    }
+}
+
+struct ProjectWork: Identifiable {
+    let site: Site
+    let first: Finding?
+    let late: Int
+    let urgent: Int
+    var id: UUID { site.id }
+
+    private var rank: Int {
+        if late > 0 { return 0 }
+        if urgent > 0 { return 1 }
+        if first != nil { return 2 }
+        return site.findings.isEmpty ? 3 : 4
+    }
+
+    static func ordered(_ sites: [Site], now: Date = .now) -> [ProjectWork] {
+        sites.compactMap { site -> ProjectWork? in
+            guard site.isDemo != true else { return nil }
+            let active = WalkFilter(scope: .active).results(in: site, now: now)
+            return ProjectWork(site: site, first: active.first,
+                               late: active.filter { $0.overdue(at: now) }.count,
+                               urgent: active.filter { $0.priority == .urgent }.count)
+        }.sorted { left, right in
+            if left.rank != right.rank { return left.rank < right.rank }
+            if left.late != right.late { return left.late > right.late }
+            if left.urgent != right.urgent { return left.urgent > right.urgent }
+            if left.site.updated != right.site.updated { return left.site.updated > right.site.updated }
+            return left.id.uuidString < right.id.uuidString
+        }
+    }
+}
+
+struct RecordedFinding {
+    let finding: Finding
+    let milestone: Bool
+}
+
 enum LedgerError: LocalizedError {
-    case incomplete, missing, unreadable
+    case incomplete, missing, unreadable, changed, missingPhoto, duplicateName
     var errorDescription: String? {
         switch self {
         case .incomplete: return "Enter a finding and its location."
         case .missing: return "This project is no longer available."
+        case .changed: return "The original finding has changed. Reopen it to see the latest details."
+        case .missingPhoto: return "A new photo is missing. Add it again or remove it before saving."
+        case .duplicateName: return "A project already has that name. Choose another name or open the existing project."
         case .unreadable: return "Could not open the local project file. Your stored data has been left untouched. Check device storage and try opening PunchMark again."
         }
     }
@@ -181,9 +249,10 @@ final class PunchLedger: ObservableObject {
             .appendingPathComponent("PunchMark", isDirectory: true)
         do {
             try fm.createDirectory(at: self.directory, withIntermediateDirectories: true)
-            if fm.fileExists(atPath: index.path) {
-                sites = try JSONDecoder().decode([Site].self, from: Data(contentsOf: index))
-            }
+            let data: Data
+            do { data = try Data(contentsOf: index) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return }
+            sites = try JSONDecoder().decode([Site].self, from: data)
         } catch {
             locked = true
         }
@@ -191,6 +260,35 @@ final class PunchLedger: ObservableObject {
 
     func file(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".jpg") }
     func site(_ id: UUID) -> Site? { sites.first { $0.id == id } }
+
+    /// Resolve the current project at commit time. The first finding, project
+    /// metadata and any photos become visible together only after disk success.
+    func record(_ item: Finding, original: Finding, siteID: UUID, newSite: Site? = nil,
+                photos: [UUID: Data] = [:]) throws -> RecordedFinding {
+        guard !locked else { throw LedgerError.unreadable }
+        guard item.id == original.id else { throw LedgerError.changed }
+        var target: Site
+        if var draft = newSite {
+            guard draft.id == siteID, site(siteID) == nil, draft.isDemo != true,
+                  draft.findings.isEmpty, original.number == 0 else { throw LedgerError.changed }
+            draft.name = draft.name.clean
+            guard !sites.contains(where: { $0.name.clean.caseInsensitiveCompare(draft.name) == .orderedSame })
+            else { throw LedgerError.duplicateName }
+            target = draft
+        } else {
+            guard let existing = site(siteID) else { throw LedgerError.missing }
+            target = existing
+        }
+        let prior = target.findings.first { $0.id == item.id }
+        guard (original.number == 0 ? prior == nil : prior == original) else { throw LedgerError.changed }
+        let added = Set(item.photoKeys).subtracting(prior?.photoKeys ?? [])
+        guard added.allSatisfy({ photos[$0]?.isEmpty == false }) else { throw LedgerError.missingPhoto }
+        try target.put(item)
+        guard let saved = target.findings.first(where: { $0.id == item.id }) else { throw LedgerError.missing }
+        try save(target, photos: photos)
+        let closed = prior?.status != .closed && saved.status == .closed
+        return RecordedFinding(finding: saved, milestone: target.isDemo != true && (prior == nil || closed))
+    }
 
     func save(_ site: Site, photos: [UUID: Data] = [:]) throws {
         guard !site.name.clean.isEmpty else { throw LedgerError.missing }

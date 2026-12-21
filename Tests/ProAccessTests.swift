@@ -63,3 +63,51 @@ final class ProAccessTests: XCTestCase {
         XCTAssertFalse(state.unlocked)
     }
 }
+
+final class ReviewHistoryTests: XCTestCase {
+    private let epoch = Date(timeIntervalSince1970: 1_700_000_000)
+    private let day: TimeInterval = 86_400
+
+    func testFirstDayAndRapidDuplicatesNeverPrompt() {
+        var h = ReviewHistory()
+        XCTAssertTrue(h.complete(at: epoch))
+        XCTAssertFalse(h.complete(at: epoch.addingTimeInterval(2)))
+        XCTAssertFalse(h.complete(at: epoch.addingTimeInterval(-50)))
+        XCTAssertEqual(h.completions, 1)
+        for i in 1...3 { h.complete(at: epoch.addingTimeInterval(Double(i * 60))) }
+        XCTAssertFalse(h.eligible(version: "1", at: epoch.addingTimeInterval(day - 1)))
+        XCTAssertTrue(h.eligible(version: "1", at: epoch.addingTimeInterval(day)))
+    }
+
+    func testCompletionsSurviveRelaunchAndDoNotDependOnResults() throws {
+        var h = ReviewHistory()
+        for offset in [0.0, 120, day] { h.complete(at: epoch.addingTimeInterval(offset)) }
+        let now = epoch.addingTimeInterval(day + 60)
+        XCTAssertFalse(h.eligible(version: "1", at: now))
+        let data = try JSONEncoder().encode(h)
+        var restored = try JSONDecoder().decode(ReviewHistory.self, from: data)
+        XCTAssertEqual(h, restored)
+        restored.complete(at: now)
+        XCTAssertTrue(restored.eligible(version: "1", at: now))
+        XCTAssertFalse(restored.eligible(version: "", at: now))
+    }
+
+    func testCooldownVersionAndRollingYearLimits() {
+        var h = ReviewHistory()
+        for i in 0...2 {
+            let now = epoch.addingTimeInterval(Double(i * 120 + 1) * day)
+            for j in 0..<4 { h.complete(at: now.addingTimeInterval(Double(j - 3) * 60)) }
+            if i > 0 {
+                XCTAssertFalse(h.eligible(version: String(i - 1), at: now))
+                XCTAssertFalse(h.eligible(version: String(i), at: now.addingTimeInterval(-1)))
+            }
+            XCTAssertTrue(h.eligible(version: String(i), at: now))
+            h.requested(version: String(i), at: now)
+            XCTAssertEqual(h.completions, 0)
+        }
+        for i in 0..<4 { h.complete(at: epoch.addingTimeInterval(360 * day + Double(i) * 60)) }
+        XCTAssertFalse(h.eligible(version: "3", at: epoch.addingTimeInterval(361 * day)))
+        XCTAssertTrue(h.eligible(version: "3", at: epoch.addingTimeInterval(366 * day)))
+        XCTAssertFalse(h.eligible(version: "2", at: epoch.addingTimeInterval(500 * day)))
+    }
+}
