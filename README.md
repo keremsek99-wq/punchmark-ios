@@ -2,7 +2,7 @@
 
 [![iOS tests](https://github.com/keremsek99-wq/punchmark-ios/actions/workflows/ios-check.yml/badge.svg)](https://github.com/keremsek99-wq/punchmark-ios/actions/workflows/ios-check.yml)
 
-SwiftUI · iPhone · iOS 17+ · 0.7.0 (7)
+SwiftUI · iPhone · iOS 17+ · 0.8.0 (8)
 
 PunchMark tracks construction punch lists from the first inspection through the repair check. Each finding can include a location, trade, due date, annotated photos and a repair record.
 
@@ -23,6 +23,8 @@ Photos and inspection records stay on the device. Reports can include names, pho
 ## Try Trade briefs
 
 On the projects screen, tap the info icon and choose **Privacy & purchases → Preview Trade briefs**. Projects with an open finding assigned to a trade also show **Trade briefs**. Tap **Include the next 7 days** to expand the sample tile crew list, then **Through today** to narrow it. The example is free. Tap **Continue free** to leave it.
+
+The Pro offer appears once, after you close the first PDF report of your own project. **Continue free** returns to the project.
 
 A one-time Pro purchase (USD 19.99) unlocks unlimited projects, Excel and CSV exports and trade briefs. Briefs let you group open work by trade and deadline, check overdue items and preview the text before sharing it with a crew.
 
