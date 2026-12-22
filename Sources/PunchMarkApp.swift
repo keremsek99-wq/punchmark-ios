@@ -10,7 +10,8 @@ struct PunchMarkApp: App {
 
     private static func makeLedger() -> PunchLedger {
 #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--preview-return") {
+        if ProcessInfo.processInfo.arguments.contains(where: { $0 == "--preview-return" || $0 == "--preview-limit" }) {
+            let oneSite = ProcessInfo.processInfo.arguments.contains("--preview-limit")
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let example = PunchLedger(directory: folder)
             let now = Date()
@@ -26,6 +27,7 @@ struct PunchMarkApp: App {
                                        before: photo == nil ? [] : [key])
                     item.dueDate = Calendar.current.date(byAdding: .day, value: index == 2 ? -2 : 0, to: now)
                     if index == 1 {
+                        if oneSite { continue }
                         item.priority = .urgent
                         try loft.put(item)
                         try example.save(loft, photos: photo.map { [key: $0] } ?? [:])
@@ -40,6 +42,14 @@ struct PunchMarkApp: App {
 #endif
         return PunchLedger()
     }
+
+    /// The free edition holds one project of your own. The sample never counts.
+    static let freeProjects = 1
+
+    static func reachedLimit(_ sites: [Site], unlocked: Bool) -> Bool {
+        !unlocked && sites.filter { $0.isDemo != true }.count >= freeProjects
+    }
+
     var body: some Scene {
         WindowGroup {
             ProHost {
@@ -92,7 +102,9 @@ extension View {
 
 struct SiteList: View {
     @EnvironmentObject private var store: PunchLedger
+    @EnvironmentObject private var access: ProAccess
     @Environment(\.scenePhase) private var phase
+    @State private var paywall = false
     @State private var draft: Site?
     @State private var quick: PunchStart?
     @State private var savedSite: UUID?
@@ -106,6 +118,16 @@ struct SiteList: View {
 #endif
 
     private var noProjects: Bool { !store.sites.contains { $0.isDemo != true } }
+    private var limited: Bool { PunchMarkApp.reachedLimit(store.sites, unlocked: access.rights.unlocked) }
+
+    // With one free project, the main button keeps adding findings to it.
+    private func primaryAction() {
+        if limited, let site = store.sites.first(where: { $0.isDemo != true }) {
+            quick = PunchStart(existing: site)
+        } else {
+            quick = PunchStart(newProjectIn: store.sites)
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -125,9 +147,8 @@ struct SiteList: View {
             .background(Color.paper)
             .safeAreaInset(edge: .bottom) {
                 if !store.locked {
-                    ActionBar(label: noProjects ? "Log first finding" : "New project & finding", symbol: "plus") {
-                        quick = PunchStart(newProjectIn: store.sites)
-                    }
+                    ActionBar(label: noProjects ? "Log first finding" : (limited ? "Add finding" : "New project & finding"),
+                              symbol: "plus", perform: primaryAction)
                 }
             }
             .navigationTitle("PunchMark")
@@ -136,7 +157,9 @@ struct SiteList: View {
                 if !store.locked && !noProjects {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            Button("New project only", systemImage: "folder.badge.plus") { draft = Site() }
+                            Button(limited ? "New project · Pro" : "New project only", systemImage: "folder.badge.plus") {
+                                if limited { paywall = true } else { draft = Site() }
+                            }
                             Button("Open sample", systemImage: "book.pages", action: openDemo)
                         } label: { Label("Project options", systemImage: "ellipsis.circle") }
                     }
@@ -152,6 +175,7 @@ struct SiteList: View {
                 }
             }
 #endif
+            .sheet(isPresented: $paywall) { ProPaywall() }
             .sheet(item: $draft) { site in
                 SiteEditor(draft: site) { search = ""; path.append(site.id) }
             }
@@ -265,6 +289,12 @@ struct SiteList: View {
                     }
                     ForEach(found) { row in
                         projectCard(row, featured: row.id == found.first?.id)
+                    }
+                    if limited && search.isEmpty {
+                        ProLimitRow(title: "Add another project",
+                                    detail: "Your first project is free, with unlimited findings and PDF reports.") {
+                            paywall = true
+                        }
                     }
                 }
             }.frame(maxWidth: 620).padding()

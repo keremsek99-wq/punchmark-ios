@@ -2,7 +2,7 @@
 
 [![iOS tests](https://github.com/keremsek99-wq/punchmark-ios/actions/workflows/ios-check.yml/badge.svg)](https://github.com/keremsek99-wq/punchmark-ios/actions/workflows/ios-check.yml)
 
-SwiftUI · iPhone · iOS 17+ · 0.6.0 (6)
+SwiftUI · iPhone · iOS 17+ · 0.7.0 (7)
 
 PunchMark tracks construction punch lists from the first inspection through the repair check. Each finding can include a location, trade, due date, annotated photos and a repair record.
 
@@ -12,7 +12,7 @@ PunchMark tracks construction punch lists from the first inspection through the 
 2. Choose **Repair chip** and **Lobby**. You can add a trade, photo or due date. Tap **Save finding** to create the project and its first finding together.
 3. After the repair, open the finding in **Follow-up**. Add an optional photo or note, then tap **Mark closed & save**.
 
-When you return, open the project and tap **Add finding** or **Start recheck**. During a walk, **Save & add next** carries the room and trade into a new finding. Projects, rechecks and PDF, Excel and CSV exports are free.
+When you return, open the project and tap **Add finding** or **Start recheck**. During a walk, **Save & add next** carries the room and trade into a new finding. One project of your own is free, with unlimited findings, rechecks and PDF reports. The sample does not count.
 
 ## Review work across projects
 
@@ -24,7 +24,7 @@ Photos and inspection records stay on the device. Reports can include names, pho
 
 On the projects screen, tap the info icon and choose **Privacy & purchases → Preview Trade briefs**. Projects with an open finding assigned to a trade also show **Trade briefs**. Tap **Include the next 7 days** to expand the sample tile crew list, then **Through today** to narrow it. The example is free. Tap **Continue free** to leave it.
 
-A one-time Pro purchase lets you group open work by trade and deadline, check overdue items and preview the text before sharing it with a crew.
+A one-time Pro purchase (USD 19.99) unlocks unlimited projects, Excel and CSV exports and trade briefs. Briefs let you group open work by trade and deadline, check overdue items and preview the text before sharing it with a crew.
 
 A pending approval stays visible when you close and reopen the offer during the session. If a request was declined, the recheck only looks for existing access. It does not initiate another purchase.
 
@@ -44,9 +44,11 @@ The [review logic](Sources/ProAccess.swift) requires four completions at least 3
 
 ## Checks
 
+`--preview-limit` opens the screen where the free edition ends.
+
 Run `python3 tools/check.py` to validate the project and StoreKit settings. Test the browser demo with `node --test tools/*.test.cjs` on Node.js 22+.
 
-On pushes and pull requests to `main`, the [iOS workflow](.github/workflows/ios-check.yml) runs both checks, verifies an unsigned iPhone Release archive and runs XCTest on a simulator. The `PunchMark-launch` artifact keeps three screenshots for 14 days. `PunchMark.png` shows first launch, `PunchMark-return.png` shows a return visit and `PunchMark-pro.png` shows the Pro example. To open that screen directly, pass `--preview-pro` to a Debug build in Simulator.
+On pushes and pull requests to `main`, the [iOS workflow](.github/workflows/ios-check.yml) runs both checks, verifies an unsigned iPhone Release archive and runs XCTest on a simulator. The `PunchMark-launch` artifact keeps four screenshots for 14 days. `PunchMark.png` shows first launch, `PunchMark-return.png` shows a return visit and `PunchMark-pro.png` shows the Pro example. To open that screen directly, pass `--preview-pro` to a Debug build in Simulator.
 
 To inspect the returning user experience, launch a Debug simulator build with `--preview-return`. This opens Follow-up with two example sites in a fresh temporary directory. The normal project register is untouched.
 

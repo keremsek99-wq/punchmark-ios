@@ -42,7 +42,9 @@ struct ReportScope: Equatable {
 
 struct ReportPanel: View {
     @EnvironmentObject private var store: PunchLedger
+    @EnvironmentObject private var access: ProAccess
     @Environment(\.dismiss) private var dismiss
+    @State private var paywall = false
     let site: Site
     let visible: [Finding]
     @State private var scope: ReportScope
@@ -206,12 +208,18 @@ struct ReportPanel: View {
 
     private func dataExports(_ rows: [Finding]) -> some View {
         Section {
+            if !access.rights.unlocked && site.isDemo != true {
+                Button { paywall = true } label: {
+                    Label("Excel and CSV · Pro", systemImage: "tablecells")
+                }.sheet(isPresented: $paywall) { ProPaywall() }
+            } else {
             ShareLink(item: PunchWorkbook(site: site, scope: scope.label, rows: rows, folder: store.directory),
                       preview: SharePreview("PunchMark.xlsx")) {
                 Label("Excel · \(rows.count) findings", systemImage: "tablecells")
             }
             ShareLink(item: RegisterFile(rows: rows), preview: SharePreview("PunchMark register.csv")) {
                 Label("CSV · \(rows.count) findings", systemImage: "list.bullet.rectangle")
+            }
             }
         } header: { Text("Spreadsheet exports") }
         footer: { Text("The selection above also applies to Excel and CSV. Neither includes your signature.") }

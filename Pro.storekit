@@ -3,13 +3,13 @@
   "nonRenewingSubscriptions" : [],
   "products" : [
     {
-      "displayPrice" : "39.99",
+      "displayPrice" : "19.99",
       "familyShareable" : false,
       "internalID" : "DEE12F01",
       "localizations" : [
         {
-          "description" : "Share open tasks with each trade.",
-          "displayName" : "Trade briefs",
+          "description" : "Every site, Excel, CSV and trade briefs.",
+          "displayName" : "Unlimited projects",
           "locale" : "en_US"
         }
       ],
