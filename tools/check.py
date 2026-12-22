@@ -92,7 +92,7 @@ def main():
     tests = sorted((ROOT / "Tests").rglob("*.swift"))
     source = "\n".join(map(read, sources))
     require(source.count("@main") == 1 and source.count("ProHost {") == 1
-            and "ProInfoButton(" in source and re.search(r"\bProGate(?:\(spanish: es\))? \{", source),
+            and "ProInfoButton(" in source and re.search(r"\bProGate(?:\([^)]*\))? \{", source),
             "Check Swift entry point and Pro access")
     paths = {p.relative_to(ROOT).as_posix() for p in sources + tests}
     paths.update({"Assets.xcassets", "PrivacyInfo.xcprivacy"})

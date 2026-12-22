@@ -120,6 +120,11 @@ struct SiteList: View {
     private var noProjects: Bool { !store.sites.contains { $0.isDemo != true } }
     private var limited: Bool { PunchMarkApp.reachedLimit(store.sites, unlocked: access.rights.unlocked) }
 
+    // The bottom button already adds findings to the only free project.
+    private func repeatsMainButton(_ site: Site) -> Bool {
+        limited && site.isDemo != true && store.sites.filter { $0.isDemo != true }.count == 1
+    }
+
     // With one free project, the main button keeps adding findings to it.
     private func primaryAction() {
         if limited, let site = store.sites.first(where: { $0.isDemo != true }) {
@@ -175,7 +180,7 @@ struct SiteList: View {
                 }
             }
 #endif
-            .sheet(isPresented: $paywall) { ProPaywall() }
+            .sheet(isPresented: $paywall) { ProPaywall(pitch: ProCatalog.secondProject) }
             .sheet(item: $draft) { site in
                 SiteEditor(draft: site) { search = ""; path.append(site.id) }
             }
@@ -345,12 +350,14 @@ struct SiteList: View {
                     .padding(13).background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
                 }.buttonStyle(.plain)
             }
-            Button { quick = PunchStart(existing: site) } label: {
-                Label(site.findings.isEmpty ? "Add first finding" : "Add finding", systemImage: "plus")
-                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 46)
-                    .foregroundStyle(Color.steel)
-                    .background(dark ? Color.signal : Color.paper, in: RoundedRectangle(cornerRadius: 12))
-            }.buttonStyle(.plain).accessibilityLabel("Add finding to \(site.name)")
+            if !repeatsMainButton(site) {
+                Button { quick = PunchStart(existing: site) } label: {
+                    Label(site.findings.isEmpty ? "Add first finding" : "Add finding", systemImage: "plus")
+                        .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 46)
+                        .foregroundStyle(Color.steel)
+                        .background(dark ? Color.signal : Color.paper, in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(.plain).accessibilityLabel("Add finding to \(site.name)")
+            }
         }
         .foregroundStyle(tint).multilineTextAlignment(.leading).padding(17)
         .background(dark ? Color.steel : Color.white, in: RoundedRectangle(cornerRadius: 18))
@@ -492,6 +499,8 @@ struct ProjectPage: View {
     @State private var remove = false
     @State private var recheck = false
     @State private var report = false
+    @State private var sawReport = false
+    @State private var offerReady = false
     @State private var tradeBriefs = false
     @State private var trouble: String?
     @State private var now = Date()
@@ -546,6 +555,7 @@ struct ProjectPage: View {
                 ActionBar(label: "Add finding", symbol: "plus") {
                     draft = Finding(assignee: query.assignee ?? "")
                 }
+                .proFirstOffer(ready: $offerReady, pitch: ProCatalog.firstReport)
             }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -572,9 +582,13 @@ struct ProjectPage: View {
                     }
                 }
             }
-            .sheet(isPresented: $report) { ReportPanel(site: site, visible: items) }
+            .sheet(isPresented: $report, onDismiss: {
+                // A finished PDF of the person's own project earns the one offer.
+                if sawReport && site.isDemo != true { offerReady = true }
+                sawReport = false
+            }) { ReportPanel(site: site, visible: items) { sawReport = true } }
             .sheet(isPresented: $tradeBriefs) {
-                ProGate {
+                ProGate(pitch: ProCatalog.briefs) {
                     TradeBriefsView(site: site, now: now) {
                         query = WalkFilter(scope: .active, assignee: "")
                         tradeBriefs = false

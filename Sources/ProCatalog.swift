@@ -20,6 +20,15 @@ enum ProCatalog {
     static let spanishData = data
     static let privacyURL = "https://keremsek99-wq.github.io/privacy/punchmark.html"
     static let ink = Color.steel
+
+    static let secondProject = ProPitch(headline: "Add your second project.",
+                                        lead: "Your first project stays free. Pro removes the limit with one payment.")
+    static let spreadsheet = ProPitch(headline: "Export this list to Excel.",
+                                      lead: "Pro adds Excel and CSV registers of the findings you select.")
+    static let briefs = ProPitch(headline: "Send each crew its own list.",
+                                 lead: "Pro groups open work by trade, so each crew sees only its own items.")
+    static let firstReport = ProPitch(headline: "Your first report is ready.",
+                                      lead: "PDF reports stay free. Pro adds more projects, Excel exports and a list for each crew.")
     static let accent = Color.signal
 }
 

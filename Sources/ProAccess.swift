@@ -384,9 +384,11 @@ struct ProHost<Content: View>: View {
 struct ProGate<Content: View>: View {
     @EnvironmentObject private var store: ProAccess
     private let spanish: Bool
+    private let pitch: ProPitch?
     private let feature: () -> Content
-    init(spanish: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    init(spanish: Bool = false, pitch: ProPitch? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.spanish = spanish
+        self.pitch = pitch
         feature = content
     }
     var body: some View {
@@ -394,7 +396,62 @@ struct ProGate<Content: View>: View {
         else if !store.rights.checked {
             ProgressView(spanish ? "Comprobando acceso…" : "Checking access…")
                 .task { await store.refresh() }
-        } else { ProOffer(es: spanish) }
+        } else { ProOffer(es: spanish, pitch: pitch) }
+    }
+}
+
+/// Why the offer opened. The headline answers the action the person just took.
+struct ProPitch: Equatable {
+    let headline: String
+    let lead: String
+}
+
+/// One offer after the first real result. It never blocks the free path, and it
+/// waits until the price is loaded and nothing else is on screen.
+struct ProFirstOffer: ViewModifier {
+    static let key = "pro.first.offer.v1"
+    @EnvironmentObject private var store: ProAccess
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(ProFirstOffer.key) private var seen = false
+    @State private var showing = false
+    @Binding var ready: Bool
+    let spanish: Bool
+    let pitch: ProPitch?
+
+    static func allowed(seen: Bool, checked: Bool, unlocked: Bool, waiting: Bool, priced: Bool) -> Bool {
+        !seen && checked && !unlocked && !waiting && priced
+    }
+
+    private var idle: Bool {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        guard let root = scene?.keyWindow?.rootViewController else { return false }
+        return root.presentedViewController == nil
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: ready) { @MainActor in
+                guard ready else { return }
+                if store.product == nil { await store.loadPrice() }
+                // Leave the result on screen first.
+                do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+                let open = phase == .active && idle && Self.allowed(
+                    seen: seen, checked: store.rights.checked, unlocked: store.rights.unlocked,
+                    waiting: store.rights.awaitingApproval, priced: store.product != nil)
+                if open {
+                    seen = true
+                    showing = true
+                }
+                ready = false
+            }
+            .sheet(isPresented: $showing) { ProPaywall(spanish: spanish, pitch: pitch) }
+    }
+}
+
+extension View {
+    func proFirstOffer(ready: Binding<Bool>, spanish: Bool = false, pitch: ProPitch? = nil) -> some View {
+        modifier(ProFirstOffer(ready: ready, spanish: spanish, pitch: pitch))
     }
 }
 
@@ -402,10 +459,11 @@ struct ProGate<Content: View>: View {
 /// soon as StoreKit confirms access, so the person lands back on their task.
 struct ProPaywall: View {
     var spanish = false
+    var pitch: ProPitch?
     @EnvironmentObject private var store: ProAccess
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        ProOffer(es: spanish)
+        ProOffer(es: spanish, pitch: pitch)
             .onChange(of: store.rights.unlocked) { _, unlocked in if unlocked { dismiss() } }
     }
 }
@@ -458,6 +516,7 @@ private struct ProOffer: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var store: ProAccess
     let es: Bool
+    var pitch: ProPitch?
 
     @State private var confirmingDecline = false
 
@@ -467,10 +526,10 @@ private struct ProOffer: View {
                 .font(.subheadline.bold()).foregroundStyle(ProCatalog.ink)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(ProCatalog.accent.opacity(0.30), in: Capsule())
-            Text(es ? ProCatalog.spanishHeadline : ProCatalog.headline)
+            Text(pitch?.headline ?? (es ? ProCatalog.spanishHeadline : ProCatalog.headline))
                 .font(.system(.largeTitle, design: .rounded).bold()).tracking(-0.6)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(es ? ProCatalog.spanishLead : ProCatalog.lead)
+            Text(pitch?.lead ?? (es ? ProCatalog.spanishLead : ProCatalog.lead))
                 .font(.body).foregroundStyle(ProCatalog.ink.opacity(0.82))
                 .fixedSize(horizontal: false, vertical: true)
         }

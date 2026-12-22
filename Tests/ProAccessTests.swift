@@ -173,3 +173,18 @@ final class ReviewHistoryTests: XCTestCase {
         XCTAssertFalse(h.eligible(version: "2", at: epoch.addingTimeInterval(500 * day)))
     }
 }
+
+final class ProFirstOfferTests: XCTestCase {
+    @MainActor func testFirstOfferNeedsAPriceAndShowsOnce() {
+        func allowed(seen: Bool = false, checked: Bool = true, unlocked: Bool = false,
+                     waiting: Bool = false, priced: Bool = true) -> Bool {
+            ProFirstOffer.allowed(seen: seen, checked: checked, unlocked: unlocked, waiting: waiting, priced: priced)
+        }
+        XCTAssertTrue(allowed())
+        XCTAssertFalse(allowed(seen: true))
+        XCTAssertFalse(allowed(checked: false))
+        XCTAssertFalse(allowed(unlocked: true))
+        XCTAssertFalse(allowed(waiting: true))
+        XCTAssertFalse(allowed(priced: false))
+    }
+}

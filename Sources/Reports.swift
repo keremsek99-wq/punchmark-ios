@@ -47,6 +47,7 @@ struct ReportPanel: View {
     @State private var paywall = false
     let site: Site
     let visible: [Finding]
+    private let onPreview: () -> Void
     @State private var scope: ReportScope
     @State private var inspector: String
     @State private var logoItem: PhotosPickerItem?
@@ -58,9 +59,10 @@ struct ReportPanel: View {
     @State private var errorText: String?
     private let hasFilter: Bool
 
-    init(site: Site, visible: [Finding]) {
+    init(site: Site, visible: [Finding], onPreview: @escaping () -> Void = {}) {
         self.site = site
         self.visible = visible
+        self.onPreview = onPreview
         let initial = ReportScope(site: site, visible: visible)
         hasFilter = initial.source == .visible
         _scope = State(initialValue: initial)
@@ -211,7 +213,7 @@ struct ReportPanel: View {
             if !access.rights.unlocked && site.isDemo != true {
                 Button { paywall = true } label: {
                     Label("Excel and CSV · Pro", systemImage: "tablecells")
-                }.sheet(isPresented: $paywall) { ProPaywall() }
+                }.sheet(isPresented: $paywall) { ProPaywall(pitch: ProCatalog.spreadsheet) }
             } else {
             ShareLink(item: PunchWorkbook(site: site, scope: scope.label, rows: rows, folder: store.directory),
                       preview: SharePreview("PunchMark.xlsx")) {
@@ -255,6 +257,7 @@ struct ReportPanel: View {
                 preview = try await Task.detached(priority: .userInitiated) {
                     try ReportPreviewFile(pdf)
                 }.value
+                onPreview()
             } catch { errorText = error.localizedDescription }
         }
     }
