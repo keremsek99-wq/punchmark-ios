@@ -44,9 +44,9 @@ struct PunchMarkApp: App {
     }
 
     /// The free edition holds one project of your own. The sample never counts.
-    static let freeProjects = 1
+    nonisolated static let freeProjects = 1
 
-    static func reachedLimit(_ sites: [Site], unlocked: Bool) -> Bool {
+    nonisolated static func reachedLimit(_ sites: [Site], unlocked: Bool) -> Bool {
         !unlocked && sites.filter { $0.isDemo != true }.count >= freeProjects
     }
 
