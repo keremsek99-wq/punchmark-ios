@@ -211,4 +211,13 @@ final class PunchMarkTests: XCTestCase {
         XCTAssertTrue(content.contains("Align cabinet doors"))
         XCTAssertFalse(content.contains("Repair chipped tile"))
     }
+
+    func testFreeEditionHoldsOneOwnProjectAndIgnoresTheSample() throws {
+        let sample = try Site.sample()
+        let own = Site(name: "Pier")
+        XCTAssertFalse(PunchMarkApp.reachedLimit([], unlocked: false))
+        XCTAssertFalse(PunchMarkApp.reachedLimit([sample], unlocked: false))
+        XCTAssertTrue(PunchMarkApp.reachedLimit([sample, own], unlocked: false))
+        XCTAssertFalse(PunchMarkApp.reachedLimit([own, Site(name: "Loft")], unlocked: true))
+    }
 }

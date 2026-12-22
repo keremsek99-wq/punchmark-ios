@@ -126,19 +126,23 @@ jobs:
           xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$identifier" --preview-return
           sleep 5
           xcrun simctl io "$SIMULATOR_UDID" screenshot "$RUNNER_TEMP/$APP-return.png"
+          xcrun simctl launch --terminate-running-process "$SIMULATOR_UDID" "$identifier" --preview-limit
+          sleep 5
+          xcrun simctl io "$SIMULATOR_UDID" screenshot "$RUNNER_TEMP/$APP-limit.png"
+          test -s "$RUNNER_TEMP/$APP-limit.png"
           test -s "$RUNNER_TEMP/$APP-return.png"
           test -s "$RUNNER_TEMP/$APP.png"
           test -s "$RUNNER_TEMP/$APP-pro.png"
 
-          # Only publish small previews from a clean simulator on main pushes.
-          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
-            python3 - "$RUNNER_TEMP/$APP.png" "$RUNNER_TEMP/$APP-pro.png" "$RUNNER_TEMP/$APP-return.png" <<'PY'
+          # Small previews from a clean simulator. They show sample data only.
+          if [[ "$GITHUB_REPOSITORY_OWNER" == "keremsek99-wq" ]]; then
+            python3 - "$RUNNER_TEMP/$APP.png" "$RUNNER_TEMP/$APP-pro.png" "$RUNNER_TEMP/$APP-return.png" "$RUNNER_TEMP/$APP-limit.png" <<'PY'
           import base64
           import subprocess
           import sys
           from pathlib import Path
 
-          sources = dict(zip(("home", "pro", "return"), map(Path, sys.argv[1:])))
+          sources = dict(zip(("home", "pro", "return", "limit"), map(Path, sys.argv[1:])))
           for width, quality in ((390, 70), (360, 65), (320, 61)):
               previews = {}
               for screen, source in sources.items():
@@ -155,7 +159,7 @@ jobs:
                   print(f"UXSHOT|{screen}|{offset // 1600 + 1}|{data[offset:offset + 1600]}")
           PY
           fi
-      - name: Save all three simulator screenshots
+      - name: Save all simulator screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.APP }}-launch
@@ -163,5 +167,6 @@ jobs:
             ${{ runner.temp }}/${{ env.APP }}.png
             ${{ runner.temp }}/${{ env.APP }}-pro.png
             ${{ runner.temp }}/${{ env.APP }}-return.png
+            ${{ runner.temp }}/${{ env.APP }}-limit.png
           if-no-files-found: error
           retention-days: 14

@@ -398,6 +398,44 @@ struct ProGate<Content: View>: View {
     }
 }
 
+/// A direct route to the offer from a limit or a locked action. It closes as
+/// soon as StoreKit confirms access, so the person lands back on their task.
+struct ProPaywall: View {
+    var spanish = false
+    @EnvironmentObject private var store: ProAccess
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        ProOffer(es: spanish)
+            .onChange(of: store.rights.unlocked) { _, unlocked in if unlocked { dismiss() } }
+    }
+}
+
+/// The same locked row in every place that names a Pro limit.
+struct ProLimitRow: View {
+    let title: String
+    let detail: String
+    let open: () -> Void
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 12) {
+                Image(systemName: "lock.open").font(.title3).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.subheadline.bold())
+                    Text(detail).font(.footnote).opacity(0.75).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Text("Pro").font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(ProCatalog.accent, in: Capsule())
+            }
+            .multilineTextAlignment(.leading).foregroundStyle(ProCatalog.ink)
+            .padding(15).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("pro.limit")
+    }
+}
+
 private struct ProRestore: View {
     @EnvironmentObject private var store: ProAccess
     let es: Bool
@@ -425,14 +463,14 @@ private struct ProOffer: View {
 
     private var benefit: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(es ? "Plan de examen" : ProCatalog.title, systemImage: ProCatalog.symbol)
+            Label(es ? ProCatalog.spanishTitle : ProCatalog.title, systemImage: ProCatalog.symbol)
                 .font(.subheadline.bold()).foregroundStyle(ProCatalog.ink)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(ProCatalog.accent.opacity(0.30), in: Capsule())
-            Text(es ? "¿Qué estudio hoy?" : ProCatalog.headline)
+            Text(es ? ProCatalog.spanishHeadline : ProCatalog.headline)
                 .font(.system(.largeTitle, design: .rounded).bold()).tracking(-0.6)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(es ? "Convierte los días que faltan en una meta diaria de práctica." : ProCatalog.lead)
+            Text(es ? ProCatalog.spanishLead : ProCatalog.lead)
                 .font(.body).foregroundStyle(ProCatalog.ink.opacity(0.82))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -440,19 +478,19 @@ private struct ProOffer: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ProExample(es: es)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16).foregroundStyle(Color.white)
-                .background(ProCatalog.ink, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             ForEach(es ? ProCatalog.spanishPoints : ProCatalog.points, id: \.self) { line in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
                     Text(line).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            ProExample(es: es)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16).foregroundStyle(Color.white)
+                .background(ProCatalog.ink, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text(es ? "Sigue gratis" : "Yours for free").font(.subheadline.bold())
-                Text(es ? "Las 140 preguntas, los simulacros y el repaso de errores." : ProCatalog.free)
+                Text(es ? ProCatalog.spanishFree : ProCatalog.free)
                     .font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -596,11 +634,11 @@ private struct ProInfoView: View {
         NavigationStack {
             List {
                 Section(ProCatalog.app + " Pro") {
-                    Text(es ? "Plan de examen" : ProCatalog.title).font(.headline)
+                    Text(es ? ProCatalog.spanishTitle : ProCatalog.title).font(.headline)
                     if store.rights.unlocked {
                         Label(es ? "Pro activado" : "Pro unlocked", systemImage: "checkmark.seal.fill")
                             .font(.headline).foregroundStyle(ProCatalog.ink)
-                        Text(es ? "Abre el Plan de examen en la pantalla de estudio para elegir la fecha." :
+                        Text(es ? ProCatalog.spanishNextStep :
                                 ProCatalog.nextStep)
                             .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     } else if store.rights.checked {
@@ -608,7 +646,7 @@ private struct ProInfoView: View {
                             Button(es ? "Ver solicitud" : "View request") { showOffer = true }
                         } else {
                             Text(es ? "Compra opcional de pago único" : "Optional one-time purchase")
-                            Button(es ? "Ver el ejemplo de Pro" : "Preview " + ProCatalog.title) { showOffer = true }
+                            Button(es ? "Ver qué incluye Pro" : "See what Pro includes") { showOffer = true }
                         }
                         ProRestore(es: es)
                     } else {
@@ -616,11 +654,14 @@ private struct ProInfoView: View {
                     }
                 }
                 Section(es ? "Privacidad" : "Privacy") {
-                    Text(es ? "El progreso, los errores, los marcadores y tu fecha de examen se guardan en este dispositivo. Puedes borrar el progreso desde Inicio." : ProCatalog.data)
+                    Text(es ? ProCatalog.spanishData : ProCatalog.data)
                     Text(es ? "La app no usa publicidad ni analítica de terceros. Apple gestiona las compras. Los enlaces externos se abren fuera de la app." :
                          "This app has no advertising or third-party analytics. Apple handles purchases. Links and shared files you open in other apps are subject to their own policies.")
                     Text(es ? "Al eliminar la app se borran sus datos locales. Las copias de seguridad y los archivos exportados son independientes." :
                          "Deleting the app removes its local data. Device backups and copies saved or shared outside the app are separate.")
+                    if let url = URL(string: ProCatalog.privacyURL) {
+                        Link(es ? "Política de privacidad" : "Privacy policy", destination: url)
+                    }
                 }
             }
             .navigationTitle(es ? "Privacidad y compras" : "Privacy & purchases")
